@@ -103,7 +103,9 @@ async function world(keyCount: number, recovery: boolean): Promise<World> {
     publicKey: base64Encode(k1.publicKey),
     recoveryPublicKey: k0 === undefined ? null : base64Encode(k0.publicKey),
     recoveryEntry:
-      k0 === undefined ? null : await sealRecovery(k1.privateKey, k0.publicKey, GROUP_ID),
+      k0 === undefined
+        ? null
+        : await sealRecovery(k1.privateKey, k0.publicKey, GROUP_ID, { algorithm: SEAL_ALGORITHM }),
     keys: bucket.map((entry, i) => ({
       key_id: entry.keyId,
       wrapped: base64Encode(entry.wrapped),

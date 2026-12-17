@@ -77,7 +77,9 @@ describe("sealRecovery / openRecovery", () => {
     const k0 = await generateGroup();
     const k1 = await generateGroup();
 
-    const entry = await sealRecovery(k1.privateKey, k0.publicKey, GROUP);
+    const entry = await sealRecovery(k1.privateKey, k0.publicKey, GROUP, {
+      algorithm: SEAL_ALGORITHM,
+    });
     const recovered = await openRecovery(entry, k0.privateKey, GROUP, k1.publicKey);
 
     expect(bytes(recovered)).toEqual(bytes(k1.privateKey));
@@ -87,7 +89,9 @@ describe("sealRecovery / openRecovery", () => {
     const k0 = await generateGroup();
     const k1 = await generateGroup();
     // The signature is the proof: no private K0 goes in.
-    const entry = await sealRecovery(k1.privateKey, k0.publicKey, GROUP);
+    const entry = await sealRecovery(k1.privateKey, k0.publicKey, GROUP, {
+      algorithm: SEAL_ALGORITHM,
+    });
     expect(entry.startsWith(`${entry.split(":")[0]}:`)).toBe(true);
   });
 
@@ -95,7 +99,9 @@ describe("sealRecovery / openRecovery", () => {
     const k0 = await generateGroup();
     const wrongK0 = await generateGroup();
     const k1 = await generateGroup();
-    const entry = await sealRecovery(k1.privateKey, k0.publicKey, GROUP);
+    const entry = await sealRecovery(k1.privateKey, k0.publicKey, GROUP, {
+      algorithm: SEAL_ALGORITHM,
+    });
 
     await expect(
       openRecovery(entry, wrongK0.privateKey, GROUP, k1.publicKey),
@@ -105,7 +111,9 @@ describe("sealRecovery / openRecovery", () => {
   it("refuses an entry moved to another group", async () => {
     const k0 = await generateGroup();
     const k1 = await generateGroup();
-    const entry = await sealRecovery(k1.privateKey, k0.publicKey, GROUP);
+    const entry = await sealRecovery(k1.privateKey, k0.publicKey, GROUP, {
+      algorithm: SEAL_ALGORITHM,
+    });
 
     await expect(
       openRecovery(entry, k0.privateKey, OTHER_GROUP, k1.publicKey),
@@ -116,7 +124,9 @@ describe("sealRecovery / openRecovery", () => {
     const k0 = await generateGroup();
     const oldK1 = await generateGroup();
     const newK1 = await generateGroup();
-    const oldEntry = await sealRecovery(oldK1.privateKey, k0.publicKey, GROUP);
+    const oldEntry = await sealRecovery(oldK1.privateKey, k0.publicKey, GROUP, {
+      algorithm: SEAL_ALGORITHM,
+    });
 
     await expect(
       openRecovery(oldEntry, k0.privateKey, GROUP, newK1.publicKey),
@@ -182,7 +192,17 @@ describe("rotateGroup with a recovery key", () => {
 
   it("returns no recovery entry when K0 is not given", async () => {
     const old = await generateGroup();
-    const rotation = await rotateGroup(old.privateKey, [], [apiKeyBytes()], TENANT, GROUP);
+    const rotation = await rotateGroup(
+      old.privateKey,
+      [],
+      [apiKeyBytes()],
+      TENANT,
+      GROUP,
+      undefined,
+      {
+        algorithm: SEAL_ALGORITHM,
+      },
+    );
     expect(rotation.recovery).toBeUndefined();
   });
 
@@ -215,7 +235,9 @@ describe("rotateGroup with a recovery key", () => {
     const k0 = await generateGroup();
     const old = await generateGroup();
     await expect(
-      rotateGroup(old.privateKey, [], [], TENANT, GROUP, k0.publicKey),
+      rotateGroup(old.privateKey, [], [], TENANT, GROUP, k0.publicKey, {
+        algorithm: SEAL_ALGORITHM,
+      }),
     ).rejects.toBeInstanceOf(RangeError);
   });
 });
@@ -236,9 +258,33 @@ describe("recovery with X-Wing", () => {
     expect(bytes(opened)).toEqual(bytes(k1.privateKey));
   });
 
+  it("refuses to seal unless K1's algorithm is named: a hybrid seed passes for an X25519 one", async () => {
+    // Both private halves are 32 bytes, so the library cannot tell them apart.
+    // Assuming X25519 would seal this X-Wing seed to an X25519 recovery key.
+    const [k1, weakK0] = await Promise.all([generateGroup({ algorithm: H, kem }), generateGroup()]);
+    const watched: HybridKem = { ...kem, encapsulate: vi.fn(kem.encapsulate) };
+    const unnamed = sealRecovery as unknown as (
+      k1PrivateKey: PrivateKey,
+      recoveryPublicKey: PublicKey,
+      groupId: string,
+      options?: { readonly kem?: HybridKem },
+    ) => Promise<string>;
+
+    await expect(unnamed(k1.privateKey, weakK0.publicKey, GROUP)).rejects.toThrow(
+      /name K1's algorithm/,
+    );
+    await expect(
+      unnamed(k1.privateKey, weakK0.publicKey, GROUP, { kem: watched }),
+    ).rejects.toBeInstanceOf(VaultError);
+    expect(watched.encapsulate).not.toHaveBeenCalled();
+  });
+
   it("seals an X25519 K1 to a hybrid K0: the stronger key may hold the weaker", async () => {
     const [k1, k0] = await Promise.all([generateGroup(), generateGroup({ algorithm: H, kem })]);
-    const entry = await sealRecovery(k1.privateKey, k0.publicKey, GROUP, { kem });
+    const entry = await sealRecovery(k1.privateKey, k0.publicKey, GROUP, {
+      algorithm: SEAL_ALGORITHM,
+      kem,
+    });
 
     expect(entry.startsWith(`${H}:`)).toBe(true);
     const opened = await openRecovery(entry, k0.privateKey, GROUP, k1.publicKey, { kem });

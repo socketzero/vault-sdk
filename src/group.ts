@@ -318,10 +318,10 @@ export async function buildBucket(
 /** What `rotateGroup` may be told beyond the fields and the keys. */
 export interface RotateOptions {
   /**
-   * The new K1's algorithm. Default: the fields' current one, or X25519 when
-   * there are no fields — so a hybrid group with no fields MUST name it, or it
-   * rotates down to X25519. X25519 to X-Wing is the migration path; X-Wing to
-   * X25519 is refused.
+   * The new K1's algorithm. Default: the fields' current one. A group with no
+   * fields has no default and MUST name it, because nothing else says whether
+   * it is hybrid. X25519 to X-Wing is the migration path; X-Wing to X25519 is
+   * refused.
    */
   readonly algorithm?: SealAlgorithm;
   /** The X-Wing KEM. Default `webCryptoHybridKem`. */
@@ -358,10 +358,10 @@ function fieldsAlgorithm(fields: readonly SealedField[]): SealAlgorithm | undefi
  * leaves fields no surviving key can open.
  *
  * **Algorithms.** The new K1 is `options.algorithm`, else the fields' current
- * one, else X25519. Rotating X25519 to X-Wing is how a group migrates, and
- * always draws a fresh seed. X-Wing to X25519 is refused, as are fields sealed
- * with mixed algorithms. A group with no fields carries no algorithm here, so a
- * hybrid one must name `HYBRID_SEAL_ALGORITHM` or it is rotated to X25519.
+ * one. Rotating X25519 to X-Wing is how a group migrates, and always draws a
+ * fresh seed. X-Wing to X25519 is refused, as are fields sealed with mixed
+ * algorithms. A group with no fields carries no algorithm here, so the caller
+ * must name it: guessing X25519 would rotate a hybrid group down silently.
  *
  * @param oldPrivateKey the outgoing K1's private half, unwrapped from a bucket
  *   entry the caller could open.
@@ -379,8 +379,9 @@ function fieldsAlgorithm(fields: readonly SealedField[]): SealAlgorithm | undefi
  * @throws {VaultDecryptionError} if any field fails to open under the old private
  *   half. The whole operation fails and returns nothing, because a partial result
  *   is exactly the thing that must never be written.
- * @throws {VaultError} for mixed-algorithm fields, a downgrade to X25519, or an
- *   X-Wing K1 with an X25519 K0 — before anything is opened or generated.
+ * @throws {VaultError} for mixed-algorithm fields, no fields and no named
+ *   algorithm, a downgrade to X25519, or an X-Wing K1 with an X25519 K0 —
+ *   before anything is opened or generated.
  * @throws {RangeError} if no API key survives — see `buildBucket`. A recovery
  *   key is not a key in the bucket and does not satisfy this.
  */
@@ -394,6 +395,12 @@ export async function rotateGroup(
   options: RotateOptions = {},
 ): Promise<GroupRotation> {
   const current = fieldsAlgorithm(fields);
+  if (current === undefined && options.algorithm === undefined) {
+    throw new VaultError(
+      "a group with no fields does not say what it is: name the algorithm to rotate to " +
+        `(${SEAL_ALGORITHM} or ${HYBRID_SEAL_ALGORITHM})`,
+    );
+  }
   const algorithm = requestedAlgorithm(options.algorithm ?? current);
   if (current === HYBRID_SEAL_ALGORITHM && algorithm === SEAL_ALGORITHM) {
     throw new VaultError(

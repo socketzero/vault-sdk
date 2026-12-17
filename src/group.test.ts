@@ -29,6 +29,7 @@ import {
   HYBRID_SEAL_ALGORITHM,
   SEAL_ALGORITHM,
   VaultDecryptionError,
+  VaultError,
 } from "./types.js";
 
 const TENANT = "tenant_01JC0000000000000000000000";
@@ -624,7 +625,17 @@ describe("rotateGroup", () => {
   it("rotates a group that holds no fields yet", async () => {
     const old = await generateGroup();
 
-    const rotation = await rotateGroup(old.privateKey, [], [apiKeyBytes()], TENANT, GROUP);
+    const rotation = await rotateGroup(
+      old.privateKey,
+      [],
+      [apiKeyBytes()],
+      TENANT,
+      GROUP,
+      undefined,
+      {
+        algorithm: SEAL_ALGORITHM,
+      },
+    );
 
     expect(rotation.fields).toEqual([]);
     expect(rotation.bucket).toHaveLength(1);
@@ -730,15 +741,24 @@ describe("rotateGroup across algorithms", () => {
     );
   });
 
-  it("rotates an empty hybrid group to X25519 unless it names the algorithm", async () => {
+  it("refuses to rotate a group with no fields unless the algorithm is named", async () => {
+    // No field says what the group is, and both private halves are 32 bytes:
+    // guessing X25519 would rotate a hybrid group down without a word.
     const old = await generateGroup({ algorithm: H, kem });
-    const unnamed = await rotateGroup(old.privateKey, [], [apiKeyBytes()], TENANT, GROUP);
+    const watched: HybridKem = { ...kem, derivePublicKey: vi.fn(kem.derivePublicKey) };
+
+    await expect(
+      rotateGroup(old.privateKey, [], [apiKeyBytes()], TENANT, GROUP, undefined, { kem: watched }),
+    ).rejects.toThrow(/no fields.*name the algorithm/);
+    await expect(
+      rotateGroup(old.privateKey, [], [apiKeyBytes()], TENANT, GROUP),
+    ).rejects.toBeInstanceOf(VaultError);
+    expect(watched.derivePublicKey).not.toHaveBeenCalled();
+
     const named = await rotateGroup(old.privateKey, [], [apiKeyBytes()], TENANT, GROUP, undefined, {
       algorithm: H,
       kem,
     });
-
-    expect(unnamed.publicKey).toHaveLength(32);
     expect(named.publicKey).toHaveLength(1216);
   });
 

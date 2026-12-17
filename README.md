@@ -276,7 +276,8 @@ await open(envelope, pair.privateKey, aad);                             // the t
 public half, and refuses a tag that differs with `EnvelopeFormatError`. That is the downgrade
 refusal: a relay that knows its group is X-Wing (`group.algorithm()`) cannot be handed an
 X25519 envelope. Bytes with no tag are read as X25519 unless told otherwise. `bootstrapKeyGroup`,
-`removeKey`, `sealRecovery` and `rotateGroup` take the same optional `algorithm` and `kem`.
+`removeKey` and `rotateGroup` take the same optional `algorithm` and `kem`. `sealRecovery` takes
+them too, but there K1's `algorithm` is **required**.
 
 **The KEM port.** `HybridKem` is `derivePublicKey(seed)`, `encapsulate(publicKey)` and
 `decapsulate(seed, ciphertext)`. It is always an argument (`{ kem }`), never a global or a
@@ -289,10 +290,17 @@ are checked. Anything a KEM throws on attacker-supplied bytes becomes the one
 
 **A group has one algorithm.** `rotateGroup` keeps the fields' algorithm and refuses mixed
 fields and hybrid to X25519; X25519 to hybrid is the migration and uses a fresh seed. A group
-with no fields has no algorithm to keep, so **an empty hybrid group must name it**. A hybrid K1
+with no fields has no algorithm to keep, so **rotating an empty group must name it**:
+`rotateGroup(k1, [], keys, tenant, group, k0?, { algorithm })`, or it throws. A hybrid K1
 sealed to an X25519 recovery key K0 is refused, because breaking K0 would reveal K1; an X25519
 K1 under a hybrid K0 is allowed, and `removeKey` refuses an upgrade whose K0 is not hybrid
 before sending anything.
+
+**The library never guesses a private half's algorithm.** An X25519 key and an X-Wing seed are
+both 32 bytes, so where nothing else says which one it holds, the call names it or throws:
+`sealRecovery(k1, k0Public, groupId, { algorithm })` always, and `rotateGroup` for a group with
+no fields. Both are a change from 0.6.0, where these calls took no algorithm. `removeKey` and
+`bootstrapKeyGroup` read it from the group and need no change.
 
 **Never reuse a private half or a phrase as a seed.** An X25519 private half, or an existing
 24-word phrase, used as an X-Wing seed is revealed by whoever breaks the X25519 public half it

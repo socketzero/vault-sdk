@@ -40,8 +40,12 @@ import {
 } from "./types.js";
 
 export interface SealRecoveryOptions {
-  /** K1's algorithm. Default `SEAL_ALGORITHM` (X25519). K0's comes from its public half. */
-  readonly algorithm?: SealAlgorithm;
+  /**
+   * K1's algorithm. Required: both private halves are 32 bytes, so the library
+   * cannot tell an X-Wing seed from an X25519 key, and assuming X25519 would
+   * seal a hybrid K1 to an X25519 K0. K0's algorithm comes from its public half.
+   */
+  readonly algorithm: SealAlgorithm;
   /** The X-Wing KEM. Default `webCryptoHybridKem`. */
   readonly kem?: HybridKem;
 }
@@ -79,15 +83,24 @@ export function assertRecoveryKeyHoldsK1(
  * @param k1PrivateKey the generation's private half.
  * @param recoveryPublicKey K0's public half; its length says K0's algorithm.
  * @param groupId the group the entry belongs to.
- * @param options K1's `algorithm` (default X25519) and the `kem`.
- * @throws {VaultError} for a hybrid K1 and an X25519 K0.
+ * @param options K1's `algorithm`, which has no default, and the `kem`.
+ * @throws {VaultError} when K1's algorithm is not named, and for a hybrid K1
+ *   and an X25519 K0 — both before anything is derived or sealed.
  */
 export async function sealRecovery(
   k1PrivateKey: PrivateKey,
   recoveryPublicKey: PublicKey,
   groupId: string,
-  options: SealRecoveryOptions = {},
+  options: SealRecoveryOptions,
 ): Promise<SealedEnvelope> {
+  // Checked at run time as well: a JavaScript caller, or one written against
+  // 0.6.0, passes no options at all.
+  if (options?.algorithm === undefined) {
+    throw new VaultError(
+      "name K1's algorithm: a private half is 32 bytes either way, " +
+        `so pass { algorithm } (${SEAL_ALGORITHM} or ${HYBRID_SEAL_ALGORITHM})`,
+    );
+  }
   const algorithm = requestedAlgorithm(options.algorithm);
   assertRecoveryKeyHoldsK1(algorithm, recoveryPublicKey);
   const kem = options.kem === undefined ? {} : { kem: options.kem };
