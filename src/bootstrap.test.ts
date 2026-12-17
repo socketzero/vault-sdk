@@ -18,9 +18,17 @@ import {
 import { base64Decode, base64Encode } from "./encoding.js";
 import { derivePublicKey } from "./envelope.js";
 import { unwrap } from "./group.js";
+import { nobleHybridKem } from "./hybrid-kem.fixture.js";
 import { openRecovery } from "./recovery.js";
-import type { ApiKeyMaterial, GroupKeyPair, SealedEnvelope } from "./types.js";
-import { asPrivateKey, asPublicKey, requireApiKey, VaultError } from "./types.js";
+import type { ApiKeyMaterial, GroupKeyPair, SealAlgorithm, SealedEnvelope } from "./types.js";
+import {
+  asPrivateKey,
+  asPublicKey,
+  HYBRID_SEAL_ALGORITHM,
+  requireApiKey,
+  SEAL_ALGORITHM,
+  VaultError,
+} from "./types.js";
 
 // Record every keypair and API key the bootstrap mints, so a test can see that
 // the copies the SDK held were zeroized. The originals run unchanged.
@@ -33,8 +41,8 @@ vi.mock("./group.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("./group.js")>();
   return {
     ...original,
-    generateGroup: async () => {
-      const pair = await original.generateGroup();
+    generateGroup: async (...args: Parameters<typeof original.generateGroup>) => {
+      const pair = await original.generateGroup(...args);
       minted.groups.push(pair);
       return pair;
     },
@@ -84,13 +92,14 @@ function assertRegisterBody(body: RegisterKeyGroupRequest): void {
     /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
   );
   expect(wire["name"]).toMatch(/^[a-z][a-z0-9-]{0,30}[a-z0-9]$/);
-  expect(wire["public_key"]).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+  // 32 bytes (X25519) or 1216 (X-Wing).
+  expect(wire["public_key"]).toMatch(/^(?:[A-Za-z0-9+/]{43}=|[A-Za-z0-9+/]{1622}==)$/);
   expect(wire["key_id"]).toMatch(/^[0-9a-f]{32}$/);
   expect(wire["wrapped"]).toMatch(/^[A-Za-z0-9+/]{60,}={0,2}$/);
   expect(wire["custody_acknowledged"]).toBe(true);
   expect("recovery_public_key" in wire).toBe("recovery_entry" in wire);
   if ("recovery_public_key" in wire) {
-    expect(wire["recovery_public_key"]).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+    expect(wire["recovery_public_key"]).toMatch(/^(?:[A-Za-z0-9+/]{43}=|[A-Za-z0-9+/]{1622}==)$/);
   }
 }
 
@@ -585,5 +594,65 @@ describe("ShowOnce", () => {
     fail = false;
     expect(once.reveal()).toEqual([5, 6]);
     expect(allZero(secret)).toBe(true);
+  });
+});
+
+describe("bootstrapKeyGroup with X-Wing", () => {
+  const kem = nobleHybridKem;
+  const H = HYBRID_SEAL_ALGORITHM;
+
+  it("makes K1 and K0 both X-Wing, and the entries open with them", async () => {
+    const api = fakeApi();
+    const result = await bootstrapKeyGroup(
+      options(api, { recoveryPhrase: true, algorithm: H, kem }),
+    );
+    const body = api.bodies[0];
+    if (body?.recovery_entry === undefined || body.recovery_public_key === undefined) {
+      throw new Error("no recovery fields");
+    }
+    if (result.recoveryKey === undefined) throw new Error("no recovery key");
+
+    const k1Public = asPublicKey(base64Decode(body.public_key));
+    const k0Public = asPublicKey(base64Decode(body.recovery_public_key));
+    expect(k1Public).toHaveLength(1216);
+    expect(k0Public).toHaveLength(1216);
+    expect(body.recovery_entry.startsWith(`${H}:`)).toBe(true);
+
+    const material = requireApiKey(parseApiKey(result.apiKey.reveal()));
+    const k1 = await unwrap(
+      { keyId: body.key_id, wrapped: base64Decode(body.wrapped) },
+      material.bytes,
+      TENANT,
+      RESERVED,
+    );
+    expect(await derivePublicKey(k1, { algorithm: H, kem })).toEqual(k1Public);
+
+    const k0 = result.recoveryKey.reveal();
+    expect(k0).toHaveLength(32);
+    expect(await derivePublicKey(k0, { algorithm: H, kem })).toEqual(k0Public);
+    const recovered = await openRecovery(body.recovery_entry, k0, RESERVED, k1Public, { kem });
+    expect(Array.from(recovered)).toEqual(Array.from(k1));
+    expect(Array.from(k0)).not.toEqual(Array.from(k1));
+  });
+
+  it("registers an X-Wing K1 without a phrase", async () => {
+    const api = fakeApi();
+    await bootstrapKeyGroup(options(api, { algorithm: H, kem }));
+    expect(base64Decode(api.bodies[0]?.public_key ?? "")).toHaveLength(1216);
+  });
+
+  it("stays X25519 unless asked", async () => {
+    const api = fakeApi();
+    await bootstrapKeyGroup(options(api, { recoveryPhrase: true }));
+    expect(base64Decode(api.bodies[0]?.public_key ?? "")).toHaveLength(32);
+    expect(api.bodies[0]?.recovery_entry?.startsWith(`${SEAL_ALGORITHM}:`)).toBe(true);
+  });
+
+  it("refuses an unknown algorithm before reserving anything", async () => {
+    const api = fakeApi();
+    await expect(
+      bootstrapKeyGroup(options(api, { algorithm: "rsa" as SealAlgorithm })),
+    ).rejects.toThrow(VaultError);
+    expect(api.calls).toEqual([]);
   });
 });

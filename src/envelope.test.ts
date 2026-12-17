@@ -378,15 +378,15 @@ describe("open rejects everything that is not the exact original", () => {
 
     await expect(
       open(envelope, group.privateKey, aad, unchecked<PublicKey>(new Uint8Array(33))),
-    ).rejects.toThrow(/public key must be 32 raw bytes, received 33/);
+    ).rejects.toThrow(/public key must be 32 \(X25519\) or 1216 \(X-Wing\) raw bytes, received 33/);
   });
 });
 
 describe("seal input validation", () => {
-  it("rejects a recipient public key that is not 32 bytes", async () => {
+  it("rejects a recipient public key that is neither 32 nor 1216 bytes", async () => {
     const wrong = unchecked<PublicKey>(new Uint8Array(31));
     await expect(seal(new Uint8Array(1), wrong, new Uint8Array(0))).rejects.toThrow(
-      /public key must be 32 raw bytes, received 31/,
+      /public key must be 32 \(X25519\) or 1216 \(X-Wing\) raw bytes, received 31/,
     );
     await expect(seal(new Uint8Array(1), wrong, new Uint8Array(0))).rejects.toBeInstanceOf(
       VaultError,

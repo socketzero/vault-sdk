@@ -31,6 +31,7 @@ import {
   type BundleInput,
   FieldState,
   type KeyGroup,
+  SEAL_ALGORITHM,
   type SealedField,
   VaultDecryptionError,
 } from "./types.js";
@@ -331,7 +332,15 @@ describe("rotating a key group after an API key is revoked", () => {
     if (survivor === undefined) throw new Error("expected two keys");
 
     const before = await findBucketEntry(group.keyGroup, survivor.bytes, TENANT);
-    const rotation = await rotateGroup(group.pair.privateKey, [], [survivor.bytes], TENANT, GROUP);
+    const rotation = await rotateGroup(
+      group.pair.privateKey,
+      [],
+      [survivor.bytes],
+      TENANT,
+      GROUP,
+      undefined,
+      { algorithm: SEAL_ALGORITHM },
+    );
 
     // `key_id` is derived from the API key and the tenant, never from K1, which
     // is why a rotation does not invalidate the identifier a bucket stores.

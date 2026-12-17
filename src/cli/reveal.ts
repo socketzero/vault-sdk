@@ -17,8 +17,20 @@ import { parseUuid } from "../bundle/layout.js";
 import { base64Decode, hexDecode, utf8Decode } from "../encoding.js";
 import { fieldAssociatedData, open } from "../envelope.js";
 import { findBucketEntry, unwrap } from "../group.js";
+import type { HybridKem } from "../hybrid-kem.js";
 import { type BundleDump, revealKey } from "../inspect.js";
-import { type ApiKeyBytes, asPublicKey, type KeyGroup, type PrivateKey } from "../types.js";
+import {
+  type ApiKeyBytes,
+  asPublicKey,
+  HybridKemUnavailableError,
+  type KeyGroup,
+  type PrivateKey,
+} from "../types.js";
+
+export interface RevealOptions {
+  /** The X-Wing KEM. Default: the runtime's Web Crypto, where it has one. */
+  readonly kem?: HybridKem;
+}
 
 export interface RevealResult {
   /** Field identity (`revealKey`) to plaintext, for the fields this key opens. */
@@ -41,10 +53,12 @@ export async function revealDump(
   dump: BundleDump,
   apiKey: ApiKeyBytes,
   tenantId: string,
+  options: RevealOptions = {},
 ): Promise<RevealResult> {
   const revealed = new Map<string, string>();
   const problems: string[] = [];
   const privateKeys = new Map<string, PrivateKey>();
+  const keyGroups = new Map<string, KeyGroup>();
 
   for (const group of dump.groups) {
     const keyGroup: KeyGroup = {
@@ -56,6 +70,7 @@ export async function revealDump(
         wrapped: base64Decode(entry.wrapped),
       })),
     };
+    keyGroups.set(group.groupId, keyGroup);
     const entry = await findBucketEntry(keyGroup, apiKey, tenantId);
     if (entry === undefined) {
       problems.push(`group ${group.groupId}: this API key has no entry in the bucket`);
@@ -73,7 +88,8 @@ export async function revealDump(
 
   for (const connection of dump.connections) {
     const privateKey = privateKeys.get(connection.groupId);
-    if (privateKey === undefined) continue;
+    const keyGroup = keyGroups.get(connection.groupId);
+    if (privateKey === undefined || keyGroup === undefined) continue;
     for (const [name, field] of Object.entries(connection.sealed)) {
       if (field.state !== "sealed") {
         problems.push(
@@ -82,14 +98,21 @@ export async function revealDump(
         continue;
       }
       try {
+        // The group's public half states the algorithm, so an envelope whose
+        // tag says otherwise is refused rather than opened as the weaker one.
         const plaintext = await open(
           field.envelope,
           privateKey,
           fieldAssociatedData(parseUuid(connection.connectionId), name),
+          { recipientPublicKey: keyGroup.publicKey, ...options },
         );
         revealed.set(revealKey(connection.connectionId, name), utf8Decode(plaintext));
       } catch (cause) {
-        problems.push(`${connection.connectionId}/${name}: did not open (${describe(cause)})`);
+        problems.push(
+          cause instanceof HybridKemUnavailableError
+            ? `${connection.connectionId}/${name}: this runtime cannot open X-Wing: its Web Crypto has no MLKEM768-X25519`
+            : `${connection.connectionId}/${name}: did not open (${describe(cause)})`,
+        );
       }
     }
   }

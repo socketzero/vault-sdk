@@ -9,19 +9,30 @@
  * group.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { deriveKeyIdHex, generateApiKey } from "./api-key.js";
 import { KeyGroupRegistrarError } from "./bootstrap.js";
 import { parseUuid } from "./bundle/layout.js";
 import { base64Decode, base64Encode, utf8Decode, utf8Encode } from "./encoding.js";
-import { bucketAssociatedData, fieldAssociatedData, open, seal } from "./envelope.js";
+import {
+  bucketAssociatedData,
+  derivePublicKey,
+  fieldAssociatedData,
+  open,
+  seal,
+} from "./envelope.js";
 import { buildBucket, findBucketEntry, generateGroup, unwrap } from "./group.js";
+import { nobleHybridKem } from "./hybrid-kem.fixture.js";
+import type { HybridKem } from "./hybrid-kem.js";
 import { openRecovery, sealRecovery } from "./recovery.js";
 import { httpKeyGroupRotator } from "./registrar-http.js";
 import {
+  type CommitRotationRequest,
   type KeyGroupRotator,
   KeyRemovalOutcomeUnknownError,
   KeyRemovalRefusedError,
+  type RemoveKeyOptions,
+  type RotationMaterial,
   removeKey,
   rotationProof,
 } from "./remove-key.js";
@@ -37,8 +48,12 @@ import {
   type ApiKeyMaterial,
   asPublicKey,
   type GroupKeyPair,
+  HYBRID_SEAL_ALGORITHM,
   type KeyGroup,
+  type PrivateKey,
   type PublicKey,
+  SEAL_ALGORITHM,
+  type SealAlgorithm,
   type SealedEnvelope,
   VaultDecryptionError,
 } from "./types.js";
@@ -88,7 +103,9 @@ async function world(keyCount: number, recovery: boolean): Promise<World> {
     publicKey: base64Encode(k1.publicKey),
     recoveryPublicKey: k0 === undefined ? null : base64Encode(k0.publicKey),
     recoveryEntry:
-      k0 === undefined ? null : await sealRecovery(k1.privateKey, k0.publicKey, GROUP_ID),
+      k0 === undefined
+        ? null
+        : await sealRecovery(k1.privateKey, k0.publicKey, GROUP_ID, { algorithm: SEAL_ALGORITHM }),
     keys: bucket.map((entry, i) => ({
       key_id: entry.keyId,
       wrapped: base64Encode(entry.wrapped),
@@ -880,5 +897,263 @@ describe("removeKey", () => {
       expect(w.api.calls.map((x) => x.method)).toEqual(["GET"]);
       expect(w.group.generation).toBe(4);
     });
+  });
+});
+
+describe("removeKey across algorithms", () => {
+  const kem = nobleHybridKem;
+  const H = HYBRID_SEAL_ALGORITHM;
+  const CHALLENGE_ID = "0192f1a0-cccc-7000-8000-00000000c0de";
+
+  interface Setup {
+    readonly k1: GroupKeyPair;
+    readonly k0: GroupKeyPair | undefined;
+    readonly keys: readonly ApiKeyMaterial[];
+    readonly keyIds: readonly string[];
+    readonly material: RotationMaterial;
+    readonly rotator: KeyGroupRotator & { readonly commits: CommitRotationRequest[] };
+  }
+
+  /** An in-memory rotator: material as the API would send it, commits recorded. */
+  async function setup(
+    algorithm: SealAlgorithm,
+    options: {
+      readonly k0?: SealAlgorithm;
+      readonly fields?: boolean;
+      readonly tamper?: (m: RotationMaterial) => Promise<RotationMaterial>;
+    } = {},
+  ): Promise<Setup> {
+    const k1 = await generateGroup({ algorithm, kem });
+    const k0 =
+      options.k0 === undefined ? undefined : await generateGroup({ algorithm: options.k0, kem });
+    const keys = [generateApiKey("test"), generateApiKey("test")];
+    const keyIds = await Promise.all(keys.map((k) => deriveKeyIdHex(k.bytes, TENANT)));
+    const bucket = await buildBucket(
+      k1.privateKey,
+      keys.map((k) => k.bytes),
+      TENANT,
+      GROUP_ID,
+    );
+    const sealed =
+      options.fields === false
+        ? {}
+        : {
+            password: await seal(
+              utf8Encode("hunter2"),
+              k1.publicKey,
+              fieldAssociatedData(uuidOf(CONN_BARE), "password"),
+              { kem },
+            ),
+          };
+    const honest: RotationMaterial = {
+      id: GROUP_ID,
+      generation: 4,
+      public_key: base64Encode(k1.publicKey),
+      recovery_public_key: k0 === undefined ? null : base64Encode(k0.publicKey),
+      keys: bucket.map((e, i) => ({
+        key_id: e.keyId,
+        wrapped: base64Encode(e.wrapped),
+        label: null,
+        created_at: i,
+      })),
+      connections: [{ id: CONN_BARE, version: 1, sealed }],
+      auth_apps: [],
+      challenge: {
+        id: CHALLENGE_ID,
+        sealed_nonce: await seal(
+          globalThis.crypto.getRandomValues(new Uint8Array(32)),
+          k1.publicKey,
+          bucketAssociatedData(GROUP_ID, `rotation-challenge:${CHALLENGE_ID}`),
+          { kem },
+        ),
+        expires_at: 2_000_000_000,
+      },
+    };
+    const material = options.tamper === undefined ? honest : await options.tamper(honest);
+    const commits: CommitRotationRequest[] = [];
+    const rotator = {
+      commits,
+      fetchRotation: async () => material,
+      commitRotation: async (_t: string, _g: string, body: CommitRotationRequest) => {
+        commits.push(body);
+        return {
+          id: GROUP_ID,
+          name: "default",
+          public_key: body.public_key,
+          generation: material.generation + 1,
+          created_at: 1,
+          purpose: "tenant" as const,
+          keys: body.keys.map((k) => ({
+            key_id: k.key_id,
+            label: null,
+            created_at: 1,
+            kind: "tenant" as const,
+          })),
+          recovery_public_key: body.recovery_public_key ?? null,
+          has_recovery: body.recovery_entry !== undefined,
+        };
+      },
+    };
+    return { k1, k0, keys, keyIds, material, rotator };
+  }
+
+  function removal(s: Setup, extra: Partial<RemoveKeyOptions> = {}): RemoveKeyOptions {
+    return {
+      rotator: s.rotator,
+      tenantId: TENANT,
+      groupId: GROUP_ID,
+      keyId: s.keyIds[1] as string,
+      survivingKeys: [(s.keys[0] as ApiKeyMaterial).bytes],
+      kem,
+      ...extra,
+    };
+  }
+
+  /** The new K1, unwrapped from the committed bucket with the surviving key. */
+  async function newK1(s: Setup, body: CommitRotationRequest): Promise<PrivateKey> {
+    const [entry] = body.keys;
+    return unwrap(
+      { keyId: entry?.key_id as string, wrapped: base64Decode(entry?.wrapped as string) },
+      (s.keys[0] as ApiKeyMaterial).bytes,
+      TENANT,
+      GROUP_ID,
+    );
+  }
+
+  it("migrates an X25519 group to X-Wing when asked", async () => {
+    const s = await setup(SEAL_ALGORITHM);
+    await removeKey(removal(s, { algorithm: H }));
+
+    const body = s.rotator.commits[0] as CommitRotationRequest;
+    const k1 = await newK1(s, body);
+    expect(base64Decode(body.public_key)).toHaveLength(1216);
+    expect(await derivePublicKey(k1, { algorithm: H, kem })).toEqual(base64Decode(body.public_key));
+    const envelope = body.connections[0]?.sealed["password"] as SealedEnvelope;
+    expect(envelope.startsWith(`${H}:`)).toBe(true);
+    expect(
+      utf8Decode(
+        await open(envelope, k1, fieldAssociatedData(uuidOf(CONN_BARE), "password"), { kem }),
+      ),
+    ).toBe("hunter2");
+  });
+
+  it("keeps an X-Wing group X-Wing by default", async () => {
+    const s = await setup(H);
+    await removeKey(removal(s));
+    expect(base64Decode((s.rotator.commits[0] as CommitRotationRequest).public_key)).toHaveLength(
+      1216,
+    );
+  });
+
+  it("keeps an X-Wing group with no fields X-Wing, where rotateGroup alone could not tell", async () => {
+    const s = await setup(H, { fields: false });
+    await removeKey(removal(s));
+    expect(base64Decode((s.rotator.commits[0] as CommitRotationRequest).public_key)).toHaveLength(
+      1216,
+    );
+  });
+
+  it("refuses to rotate an X-Wing group down to X25519, sending nothing", async () => {
+    const s = await setup(H);
+    await expect(removeKey(removal(s, { algorithm: SEAL_ALGORITHM }))).rejects.toMatchObject({
+      reason: "downgrade",
+    });
+    expect(s.rotator.commits).toEqual([]);
+  });
+
+  it("refuses an upgrade with an X25519 recovery key, sending nothing", async () => {
+    const s = await setup(SEAL_ALGORITHM, { k0: SEAL_ALGORITHM });
+    await expect(
+      removeKey(removal(s, { algorithm: H, recoveryPublicKey: (s.k0 as GroupKeyPair).publicKey })),
+    ).rejects.toMatchObject({ reason: "recovery-key-not-hybrid" });
+    expect(s.rotator.commits).toEqual([]);
+  });
+
+  it("upgrades with a new X-Wing recovery key, which then recovers the group", async () => {
+    const s = await setup(SEAL_ALGORITHM, { k0: SEAL_ALGORITHM });
+    const strong = await generateGroup({ algorithm: H, kem });
+    await removeKey(removal(s, { algorithm: H, recoveryPublicKey: strong.publicKey }));
+
+    const body = s.rotator.commits[0] as CommitRotationRequest;
+    expect(body.recovery_entry?.startsWith(`${H}:`)).toBe(true);
+    const recovered = await openRecovery(
+      body.recovery_entry as SealedEnvelope,
+      strong.privateKey,
+      GROUP_ID,
+      asPublicKey(base64Decode(body.public_key)),
+      { kem },
+    );
+    expect(recovered).toEqual(await newK1(s, body));
+  });
+
+  it("refuses a field of the other algorithm as inconsistent material", async () => {
+    const weak = await generateGroup();
+    const s = await setup(H, {
+      tamper: async (m) => ({
+        ...m,
+        connections: [
+          {
+            id: CONN_BARE,
+            version: 1,
+            sealed: {
+              password: await seal(
+                utf8Encode("swapped"),
+                weak.publicKey,
+                fieldAssociatedData(uuidOf(CONN_BARE), "password"),
+              ),
+            },
+          },
+        ],
+      }),
+    });
+    await expect(removeKey(removal(s))).rejects.toMatchObject({
+      reason: "inconsistent-material",
+    });
+  });
+
+  it("refuses a challenge sealed with the other algorithm", async () => {
+    const weak = await generateGroup();
+    const s = await setup(H, {
+      tamper: async (m) => ({
+        ...m,
+        challenge: {
+          ...m.challenge,
+          sealed_nonce: await seal(
+            new Uint8Array(32),
+            weak.publicKey,
+            bucketAssociatedData(GROUP_ID, `rotation-challenge:${CHALLENGE_ID}`),
+          ),
+        },
+      }),
+    });
+    await expect(removeKey(removal(s))).rejects.toMatchObject({
+      reason: "inconsistent-material",
+    });
+    expect(s.rotator.commits).toEqual([]);
+  });
+
+  it("refuses an X-Wing challenge to an X25519 group without handing it to the KEM", async () => {
+    const strong = await generateGroup({ algorithm: H, kem });
+    const s = await setup(SEAL_ALGORITHM, {
+      tamper: async (m) => ({
+        ...m,
+        challenge: {
+          ...m.challenge,
+          sealed_nonce: await seal(
+            new Uint8Array(32),
+            strong.publicKey,
+            bucketAssociatedData(GROUP_ID, `rotation-challenge:${CHALLENGE_ID}`),
+            { kem },
+          ),
+        },
+      }),
+    });
+    const watched: HybridKem = { ...kem, decapsulate: vi.fn(kem.decapsulate) };
+
+    await expect(removeKey(removal(s, { kem: watched }))).rejects.toMatchObject({
+      reason: "inconsistent-material",
+    });
+    expect(watched.decapsulate).not.toHaveBeenCalled();
+    expect(s.rotator.commits).toEqual([]);
   });
 });

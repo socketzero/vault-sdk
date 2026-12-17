@@ -2,7 +2,8 @@
  * Key groups and the key bucket
  * (`product/control-plane/component/store/component/tenant/datamodel/key-group`).
  *
- * A group is one X25519 keypair plus one bucket entry per API key, each holding
+ * A group is one keypair — X25519, or X-Wing when asked — plus one bucket entry
+ * per API key, each holding
  * K1's private half wrapped under that key:
  *
  *     key_id   = HKDF-SHA256(api_key, salt=utf8(tenant_id), info="socket0/v1/key-id",   16)
@@ -23,22 +24,31 @@ import {
   bucketAssociatedData,
   derivePublicKey,
   fieldAssociatedData,
-  generateX25519KeyPair,
+  generateKeyPair,
+  type KeyOptions,
+  type OpenOptions,
   open,
+  parseEnvelope,
+  requestedAlgorithm,
   seal,
 } from "./envelope.js";
-import { sealRecovery } from "./recovery.js";
+import type { HybridKem } from "./hybrid-kem.js";
+import { assertRecoveryKeyHoldsK1, sealRecovery } from "./recovery.js";
 import {
   type ApiKeyBytes,
   asPrivateKey,
   type BucketEntry,
   type GroupKeyPair,
   type GroupRotation,
+  HYBRID_SEAL_ALGORITHM,
   type KeyGroup,
   type PrivateKey,
   type PublicKey,
+  SEAL_ALGORITHM,
+  type SealAlgorithm,
   type SealedField,
   VaultDecryptionError,
+  VaultError,
 } from "./types.js";
 
 /** K1's private half: the AES-GCM plaintext of every bucket entry. */
@@ -69,13 +79,19 @@ const KEY_ID_PATTERN = /^[0-9a-f]{32}$/;
 const MINIMUM_BUCKET_SIZE = 1;
 
 /**
- * A fresh X25519 keypair for a key group.
+ * A fresh keypair for a key group: X25519 by default, X-Wing with
+ * `{ algorithm: HYBRID_SEAL_ALGORITHM }`. The private half is 32 bytes either
+ * way, so the bucket is unchanged.
  *
  * The private half is returned once and never stored unwrapped — the caller's
- * only durable copies are the bucket entries `wrap` produces from it.
+ * only durable copies are the bucket entries `wrap` produces from it. An X-Wing
+ * seed is always fresh: never an existing X25519 private half or a 24-word
+ * phrase, whose X25519 public half would reveal it to whoever breaks X25519.
+ *
+ * @throws {HybridKemUnavailableError} for X-Wing on a runtime without it and no `kem`.
  */
-export function generateGroup(): Promise<GroupKeyPair> {
-  return generateX25519KeyPair();
+export function generateGroup(options: KeyOptions = {}): Promise<GroupKeyPair> {
+  return generateKeyPair(options);
 }
 
 /**
@@ -299,6 +315,34 @@ export async function buildBucket(
   return Promise.all(apiKeys.map((apiKey) => wrap(privateKey, apiKey, tenantId, groupId)));
 }
 
+/** What `rotateGroup` may be told beyond the fields and the keys. */
+export interface RotateOptions {
+  /**
+   * The new K1's algorithm. Default: the fields' current one. A group with no
+   * fields has no default and MUST name it, because nothing else says whether
+   * it is hybrid. X25519 to X-Wing is the migration path; X-Wing to X25519 is
+   * refused.
+   */
+  readonly algorithm?: SealAlgorithm;
+  /** The X-Wing KEM. Default `webCryptoHybridKem`. */
+  readonly kem?: HybridKem;
+}
+
+/**
+ * The one algorithm every field is sealed with, or `undefined` for no fields.
+ *
+ * @throws {VaultError} when they differ: one group, one K1, one algorithm.
+ */
+function fieldsAlgorithm(fields: readonly SealedField[]): SealAlgorithm | undefined {
+  const found = new Set(fields.map((field) => parseEnvelope(field.envelope).algorithm));
+  if (found.size > 1) {
+    throw new VaultError(
+      `a group's fields are sealed with one algorithm, found ${[...found].sort().join(" and ")}`,
+    );
+  }
+  return [...found][0];
+}
+
 /**
  * Rotate a key group: a new K1, every field resealed to it, and the bucket
  * rebuilt for the surviving keys — **as one result or not at all**.
@@ -313,20 +357,31 @@ export async function buildBucket(
  * of it — is the caller's job, and only the caller can do it: a partial write
  * leaves fields no surviving key can open.
  *
+ * **Algorithms.** The new K1 is `options.algorithm`, else the fields' current
+ * one. Rotating X25519 to X-Wing is how a group migrates, and always draws a
+ * fresh seed. X-Wing to X25519 is refused, as are fields sealed with mixed
+ * algorithms. A group with no fields carries no algorithm here, so the caller
+ * must name it: guessing X25519 would rotate a hybrid group down silently.
+ *
  * @param oldPrivateKey the outgoing K1's private half, unwrapped from a bucket
  *   entry the caller could open.
  * @param fields every sealed field in the group, each with the identity its
  *   associated data binds. The identity is carried through unchanged: rotation
  *   changes the recipient, never what the envelope is bound to.
  * @param apiKeys the keys that survive the removal that triggered the rotation.
- * @throws {VaultDecryptionError} if any field fails to open under the old private
- *   half. The whole operation fails and returns nothing, because a partial result
- *   is exactly the thing that must never be written.
  * @param recoveryPublicKey the group's K0 public half, if it has one. The new
  *   K1 is then sealed to it and returned as `recovery`, so the phrase keeps
  *   recovering the group across the rotation (`adr/0035`). Optional by owner
  *   choice: omitting it for a group that has a K0 is the caller's mistake to
- *   refuse, because the library cannot see whether the group has one.
+ *   refuse, because the library cannot see whether the group has one. An
+ *   X-Wing K1 needs an X-Wing K0.
+ * @param options the new K1's `algorithm` and the `kem`.
+ * @throws {VaultDecryptionError} if any field fails to open under the old private
+ *   half. The whole operation fails and returns nothing, because a partial result
+ *   is exactly the thing that must never be written.
+ * @throws {VaultError} for mixed-algorithm fields, no fields and no named
+ *   algorithm, a downgrade to X25519, or an X-Wing K1 with an X25519 K0 —
+ *   before anything is opened or generated.
  * @throws {RangeError} if no API key survives — see `buildBucket`. A recovery
  *   key is not a key in the bucket and does not satisfy this.
  */
@@ -337,19 +392,45 @@ export async function rotateGroup(
   tenantId: string,
   groupId: string,
   recoveryPublicKey?: PublicKey,
+  options: RotateOptions = {},
 ): Promise<GroupRotation> {
-  const { publicKey, privateKey } = await generateGroup();
+  const current = fieldsAlgorithm(fields);
+  if (current === undefined && options.algorithm === undefined) {
+    throw new VaultError(
+      "a group with no fields does not say what it is: name the algorithm to rotate to " +
+        `(${SEAL_ALGORITHM} or ${HYBRID_SEAL_ALGORITHM})`,
+    );
+  }
+  const algorithm = requestedAlgorithm(options.algorithm ?? current);
+  if (current === HYBRID_SEAL_ALGORITHM && algorithm === SEAL_ALGORITHM) {
+    throw new VaultError(
+      `refusing to rotate a ${HYBRID_SEAL_ALGORITHM} group down to ${SEAL_ALGORITHM}`,
+    );
+  }
+  if (recoveryPublicKey !== undefined) {
+    assertRecoveryKeyHoldsK1(algorithm, recoveryPublicKey);
+  }
+  const kem = options.kem === undefined ? {} : { kem: options.kem };
+  const { publicKey, privateKey } = await generateGroup({ algorithm, ...kem });
 
   // The outgoing public half is half of the HKDF salt every `open` rebuilds;
-  // deriving it once here saves a base-point multiplication per field.
-  const oldPublicKey = await derivePublicKey(oldPrivateKey);
+  // deriving it once here saves a derivation per field. It is not a guard:
+  // `current` comes from the fields' own tags, and `fieldsAlgorithm` has
+  // already refused a mixed set.
+  const opening: OpenOptions =
+    current === undefined
+      ? kem
+      : {
+          recipientPublicKey: await derivePublicKey(oldPrivateKey, { algorithm: current, ...kem }),
+          ...kem,
+        };
 
   const [resealed, bucket] = await Promise.all([
     Promise.all(
       fields.map(async (field): Promise<SealedField> => {
         const aad = fieldAssociatedData(field.identity.connectionUuid, field.identity.fieldName);
-        const plaintext = await open(field.envelope, oldPrivateKey, aad, oldPublicKey);
-        return { identity: field.identity, envelope: await seal(plaintext, publicKey, aad) };
+        const plaintext = await open(field.envelope, oldPrivateKey, aad, opening);
+        return { identity: field.identity, envelope: await seal(plaintext, publicKey, aad, kem) };
       }),
     ),
     buildBucket(privateKey, apiKeys, tenantId, groupId),
@@ -358,6 +439,9 @@ export async function rotateGroup(
   if (recoveryPublicKey === undefined) {
     return { publicKey, privateKey, fields: resealed, bucket };
   }
-  const recovery = await sealRecovery(privateKey, recoveryPublicKey, groupId);
+  const recovery = await sealRecovery(privateKey, recoveryPublicKey, groupId, {
+    algorithm,
+    ...kem,
+  });
   return { publicKey, privateKey, fields: resealed, bucket, recovery };
 }

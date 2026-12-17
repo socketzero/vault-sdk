@@ -42,17 +42,24 @@
  * **The phrase's words are not rendered here.** `adr/0035` keeps phrase
  * encoding where a person sees it, so K0 is returned as its 32-byte private
  * half for the caller's UI to turn into the 24 words.
+ *
+ * **X-Wing on request.** `algorithm: HYBRID_SEAL_ALGORITHM` makes K1 and K0
+ * both X-Wing, each from a fresh seed: K0 must be at least as strong as the K1
+ * it recovers. Never derive the seed from an existing phrase or X25519 key.
  */
 
 import { generateApiKey } from "./api-key.js";
 import { base64Encode, utf8Decode, utf8Encode } from "./encoding.js";
+import { requestedAlgorithm } from "./envelope.js";
 import { generateGroup, wrap } from "./group.js";
+import type { HybridKem } from "./hybrid-kem.js";
 import { sealRecovery } from "./recovery.js";
 import {
   type ApiKeyEnvironment,
   asPrivateKey,
   type GroupKeyPair,
   type PrivateKey,
+  type SealAlgorithm,
   VaultError,
 } from "./types.js";
 
@@ -75,7 +82,7 @@ export interface ReservedKeyGroupId {
 export interface RegisterKeyGroupRequest {
   readonly id: string;
   readonly name: string;
-  /** K1's public half, 32 bytes, base64. */
+  /** K1's public half, base64: 32 bytes (X25519) or 1216 (X-Wing). */
   readonly public_key: string;
   /** 32 lowercase hex characters. */
   readonly key_id: string;
@@ -83,7 +90,7 @@ export interface RegisterKeyGroupRequest {
   readonly wrapped: string;
   readonly label?: string;
   readonly custody_acknowledged: true;
-  /** K0's public half, base64. Sent together with `recovery_entry` or not at all. */
+  /** K0's public half, base64, K1's algorithm. Sent together with `recovery_entry` or not at all. */
   readonly recovery_public_key?: string;
   /** K1's private half sealed to K0, `<alg>:<base64>`. */
   readonly recovery_entry?: string;
@@ -335,6 +342,10 @@ export interface BootstrapOptions {
    * registered; during it, the outcome is unknown (`RegistrationOutcomeUnknownError`).
    */
   readonly signal?: AbortSignal;
+  /** K1's and K0's algorithm. Default `SEAL_ALGORITHM` (X25519). */
+  readonly algorithm?: SealAlgorithm;
+  /** The X-Wing KEM. Default `webCryptoHybridKem`. */
+  readonly kem?: HybridKem;
 }
 
 export interface BootstrappedKeyGroup {
@@ -399,9 +410,13 @@ export async function bootstrapKeyGroup(options: BootstrapOptions): Promise<Boot
   const { registrar, tenantId, signal } = options;
   const name = options.name ?? DEFAULT_GROUP_NAME;
   checkNameAndLabel(name, options.label);
-  const k1 = await generateGroup();
+  const keys = {
+    algorithm: requestedAlgorithm(options.algorithm),
+    ...(options.kem === undefined ? {} : { kem: options.kem }),
+  };
+  const k1 = await generateGroup(keys);
   const k2 = generateApiKey(options.environment);
-  const k0 = options.recoveryPhrase ? await generateGroup() : undefined;
+  const k0 = options.recoveryPhrase ? await generateGroup(keys) : undefined;
   const display = utf8Encode(k2.display);
   let handedOver = false;
 
@@ -421,7 +436,7 @@ export async function bootstrapKeyGroup(options: BootstrapOptions): Promise<Boot
     }
 
     const entry = await wrap(k1.privateKey, k2.bytes, tenantId, id);
-    const recovery = k0 === undefined ? undefined : await recoveryFields(k1, k0, id);
+    const recovery = k0 === undefined ? undefined : await recoveryFields(k1, k0, id, keys);
     // Neither is needed again: the bucket entry and the recovery entry are the
     // only copies of K1 that leave this call, and K2's display is held apart.
     k1.privateKey.fill(0);
@@ -486,9 +501,10 @@ async function recoveryFields(
   k1: GroupKeyPair,
   k0: GroupKeyPair,
   groupId: string,
+  keys: { readonly algorithm: SealAlgorithm; readonly kem?: HybridKem },
 ): Promise<{ recovery_public_key: string; recovery_entry: string }> {
   return {
     recovery_public_key: base64Encode(k0.publicKey),
-    recovery_entry: await sealRecovery(k1.privateKey, k0.publicKey, groupId),
+    recovery_entry: await sealRecovery(k1.privateKey, k0.publicKey, groupId, keys),
   };
 }

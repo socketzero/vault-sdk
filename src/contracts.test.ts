@@ -12,6 +12,8 @@
  * a module of declarations no single module's tests own.
  */
 
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import * as apiKey from "./api-key.js";
 import * as layout from "./bundle/layout.js";
@@ -62,5 +64,50 @@ describe("errors", () => {
     expect(new types.BundleFormatError("x")).toBeInstanceOf(types.VaultError);
     expect(new types.UnsupportedBundleVersionError(2, 1).found).toBe(2);
     expect(new types.BundleCapacityError("x")).toBeInstanceOf(types.VaultError);
+  });
+});
+
+describe("shipped code", () => {
+  /** Every `.ts` under src that is neither a test nor a fixture: what `dist` is built from. */
+  function shipped(directory: string): string[] {
+    return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) return shipped(path);
+      return /(?<!\.test|\.fixture)\.ts$/.test(entry.name) ? [path] : [];
+    });
+  }
+
+  it("never imports the test-only X-Wing, or any crypto but Web Crypto", () => {
+    const files = shipped(new URL(".", import.meta.url).pathname);
+    expect(files.length).toBeGreaterThan(10);
+    for (const file of files) {
+      const text = readFileSync(file, "utf8");
+      expect(text, file).not.toMatch(/from\s+["']@noble\//);
+      expect(text, file).not.toMatch(/from\s+["'](node:)?crypto["']/);
+    }
+  });
+});
+
+describe("the package surface", () => {
+  it("exports the hybrid envelope's names", async () => {
+    const sdk = await import("./index.js");
+    for (const name of [
+      "HYBRID_SEAL_ALGORITHM",
+      "SEAL_ALGORITHMS",
+      "sealAlgorithmOf",
+      "HybridKemUnavailableError",
+      "webCryptoHybridKem",
+      "envelopeOverhead",
+      "HYBRID_ENVELOPE_OVERHEAD_BYTES",
+      "HKDF_INFO_HYBRID_ENVELOPE",
+      "isSealedEnvelope",
+      "containsSealedEnvelope",
+      "XWING_PUBLIC_KEY_BYTES",
+      "XWING_CIPHERTEXT_BYTES",
+    ]) {
+      expect(sdk, name).toHaveProperty(name);
+    }
+    expect(sdk.SEAL_ALGORITHM).toBe("x25519-hkdf-aesgcm");
+    expect(sdk.ENVELOPE_OVERHEAD_BYTES).toBe(60);
   });
 });

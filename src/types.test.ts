@@ -12,16 +12,23 @@ import {
   EnvelopeFormatError,
   FieldState,
   type GroupRotation,
+  HYBRID_SEAL_ALGORITHM,
+  HybridKemUnavailableError,
   type ParsedApiKey,
   type PrivateKey,
   type PublicKey,
   requireApiKey,
   SEAL_ALGORITHM,
+  SEAL_ALGORITHMS,
+  type SealAlgorithm,
+  type SealedEnvelope,
+  sealAlgorithmOf,
   UnsupportedBundleVersionError,
   VaultDecryptionError,
   VaultError,
   X25519_PRIVATE_KEY_BYTES,
   X25519_PUBLIC_KEY_BYTES,
+  XWING_PUBLIC_KEY_BYTES,
 } from "./types.js";
 
 /**
@@ -86,7 +93,6 @@ describe("key brands", () => {
   });
 
   test.each([
-    ["asPublicKey", asPublicKey, X25519_PUBLIC_KEY_BYTES],
     ["asPrivateKey", asPrivateKey, X25519_PRIVATE_KEY_BYTES],
     ["asApiKeyBytes", asApiKeyBytes, API_KEY_MATERIAL_BYTES],
   ] as const)("%s refuses the wrong length", (_name, brand, expected) => {
@@ -95,6 +101,44 @@ describe("key brands", () => {
       new RegExp(`${expected} bytes, got ${expected + 1}`),
     );
     expect(() => brand(new Uint8Array(0))).toThrow(RangeError);
+  });
+});
+
+describe("public halves name their algorithm by length", () => {
+  test("asPublicKey takes an X25519 point or an X-Wing encapsulation key, and nothing else", () => {
+    const x25519 = new Uint8Array(X25519_PUBLIC_KEY_BYTES);
+    const xwing = new Uint8Array(XWING_PUBLIC_KEY_BYTES);
+
+    expect(asPublicKey(x25519)).toBe(x25519);
+    expect(asPublicKey(xwing)).toBe(xwing);
+    for (const length of [0, 31, 33, 64, 1184, 1215, 1217]) {
+      expect(() => asPublicKey(new Uint8Array(length))).toThrow(RangeError);
+    }
+    expect(() => asPublicKey(new Uint8Array(33))).toThrow(
+      "a public half is 32 (X25519) or 1216 (X-Wing) bytes, got 33",
+    );
+  });
+
+  test("sealAlgorithmOf reads the algorithm off the length", () => {
+    expect(sealAlgorithmOf(asPublicKey(new Uint8Array(32)))).toBe(SEAL_ALGORITHM);
+    expect(sealAlgorithmOf(asPublicKey(new Uint8Array(1216)))).toBe(HYBRID_SEAL_ALGORITHM);
+  });
+
+  test("sealAlgorithmOf refuses an unbranded half of another length", () => {
+    // A JavaScript caller has no compiler to stop it handing over raw bytes.
+    const raw = new Uint8Array(48) as unknown as PublicKey;
+
+    expect(() => sealAlgorithmOf(raw)).toThrow(RangeError);
+  });
+
+  test("the envelope type accepts both tags and no other", () => {
+    const x: SealedEnvelope = "x25519-hkdf-aesgcm:AAAA";
+    const h: SealedEnvelope = "xwing-hkdf-aesgcm:AAAA";
+    // @ts-expect-error an unknown tag is not an envelope
+    const bad: SealedEnvelope = "rsa-oaep:AAAA";
+
+    expect([x, h, bad]).toHaveLength(3);
+    expect(assertTrue<Assignable<"xwing-hkdf-aesgcm", SealAlgorithm>>(true)).toBe(true);
   });
 });
 
@@ -135,6 +179,9 @@ describe("requireApiKey", () => {
 describe("constants", () => {
   test("the algorithm label and the field states are the catalog's", () => {
     expect(SEAL_ALGORITHM).toBe("x25519-hkdf-aesgcm");
+    expect(HYBRID_SEAL_ALGORITHM).toBe("xwing-hkdf-aesgcm");
+    expect(SEAL_ALGORITHMS).toEqual(["x25519-hkdf-aesgcm", "xwing-hkdf-aesgcm"]);
+    expect(XWING_PUBLIC_KEY_BYTES).toBe(1216);
     expect(FieldState.Sealed).toBe(0);
     expect(FieldState.Open).toBe(1);
     expect(X25519_PUBLIC_KEY_BYTES).toBe(32);
@@ -174,6 +221,16 @@ describe("errors", () => {
     expect(new VaultDecryptionError().name).toBe("VaultDecryptionError");
   });
 
+  test("a runtime without X-Wing says how to supply one", () => {
+    const error = new HybridKemUnavailableError();
+
+    expect(error).toBeInstanceOf(VaultError);
+    expect(error.name).toBe("HybridKemUnavailableError");
+    expect(error.message).toMatch(/MLKEM768-X25519/);
+    expect(error.message).toMatch(/`kem`/);
+    expect(new HybridKemUnavailableError({ cause: 1 }).cause).toBe(1);
+  });
+
   test("an unsupported version reports both numbers", () => {
     const error = new UnsupportedBundleVersionError(4, 1);
 
@@ -181,5 +238,15 @@ describe("errors", () => {
     expect(error.supported).toBe(1);
     expect(error.message).toBe("bundle version 4 is not supported; this reader implements 1");
     expect(error.name).toBe("UnsupportedBundleVersionError");
+    expect(error.supportedVersions).toEqual([1]);
+  });
+
+  test("an unsupported version lists every version the reader implements", () => {
+    const error = new UnsupportedBundleVersionError(3, 2, [1, 2]);
+
+    expect(error.found).toBe(3);
+    expect(error.supported).toBe(2);
+    expect(error.supportedVersions).toEqual([1, 2]);
+    expect(error.message).toBe("bundle version 3 is not supported; this reader implements 1, 2");
   });
 });

@@ -32,6 +32,13 @@
  * builds itself, from the group it asked for, so a server cannot pass off a
  * connection's field as a challenge; and only an exactly 32-byte nonce is used.
  *
+ * **The algorithm is the group's unless the caller asks for X-Wing.** The
+ * current one is read off the fetched public half (32 bytes X25519, 1216
+ * X-Wing) and handed to `rotateGroup` explicitly, so a group whose fields are
+ * all gone cannot slip back to X25519. Asking for X-Wing on an X25519 group is
+ * the migration; asking for X25519 on an X-Wing group is refused, and so is an
+ * X-Wing K1 with an X25519 K0, before anything is sent.
+ *
  * **"stale" is retried, nothing else is.** A `409 stale` means a field, an app
  * copy or the generation moved between fetch and commit, and nothing was
  * written; the whole rotation is redone from a fresh fetch, up to `maxAttempts`.
@@ -45,15 +52,20 @@ import type { RegisteredKeyGroup } from "./bootstrap.js";
 import { KeyGroupRegistrarError } from "./bootstrap.js";
 import { parseUuid } from "./bundle/layout.js";
 import { base64Decode, base64Encode, timingSafeEqual, utf8Encode } from "./encoding.js";
-import { bucketAssociatedData, derivePublicKey, open } from "./envelope.js";
+import { bucketAssociatedData, derivePublicKey, open, requestedAlgorithm } from "./envelope.js";
 import { findBucketEntry, rotateGroup, unwrap } from "./group.js";
+import type { HybridKem } from "./hybrid-kem.js";
 import {
   type ApiKeyBytes,
   asPublicKey,
+  HYBRID_SEAL_ALGORITHM,
   type PrivateKey,
   type PublicKey,
+  SEAL_ALGORITHM,
+  type SealAlgorithm,
   type SealedEnvelope,
   type SealedField,
+  sealAlgorithmOf,
   VaultError,
 } from "./types.js";
 
@@ -157,6 +169,9 @@ export interface KeyGroupRotator {
  * - `recovery-key-required` — the API says the group has a recovery key (K0)
  *   and the caller did not present one. The new K1 is never sealed to a K0 the
  *   API supplied: a substituted one would hand the attacker the group.
+ * - `downgrade` — the group is X-Wing and the caller asked for X25519.
+ * - `recovery-key-not-hybrid` — the new K1 is X-Wing and the K0 presented is
+ *   X25519: breaking K0 would reveal K1. Present an X-Wing K0.
  */
 export type KeyRemovalRefusal =
   | "last-key"
@@ -164,7 +179,9 @@ export type KeyRemovalRefusal =
   | "unlisted-key"
   | "unknown-survivor"
   | "inconsistent-material"
-  | "recovery-key-required";
+  | "recovery-key-required"
+  | "downgrade"
+  | "recovery-key-not-hybrid";
 
 export class KeyRemovalRefusedError extends VaultError {
   readonly reason: KeyRemovalRefusal;
@@ -219,6 +236,13 @@ export interface RemoveKeyOptions {
   /** How many fetch-and-commit rounds a run of `409 stale` may take: an integer >= 1. Default 3. */
   readonly maxAttempts?: number;
   readonly signal?: AbortSignal;
+  /**
+   * The new K1's algorithm. Default: the group's current one, read off its
+   * public half. `HYBRID_SEAL_ALGORITHM` on an X25519 group migrates it.
+   */
+  readonly algorithm?: SealAlgorithm;
+  /** The X-Wing KEM. Default `webCryptoHybridKem`. */
+  readonly kem?: HybridKem;
 }
 
 export interface RemovedKey {
@@ -355,9 +379,36 @@ async function rotation(
       "the group has a recovery key; present its public half (recoveryPublicKey) from a source you trust",
     );
   }
+  const oldPublicKey = asPublicKey(base64Decode(material.public_key));
+  const current = sealAlgorithmOf(oldPublicKey);
+  const algorithm = requestedAlgorithm(options.algorithm ?? current);
+  if (current === HYBRID_SEAL_ALGORITHM && algorithm === SEAL_ALGORITHM) {
+    throw new KeyRemovalRefusedError(
+      "downgrade",
+      `the group is ${HYBRID_SEAL_ALGORITHM}; rotating it to ${SEAL_ALGORITHM} is refused`,
+    );
+  }
+  if (
+    algorithm === HYBRID_SEAL_ALGORITHM &&
+    k0 !== undefined &&
+    sealAlgorithmOf(k0) === SEAL_ALGORITHM
+  ) {
+    throw new KeyRemovalRefusedError(
+      "recovery-key-not-hybrid",
+      `a ${HYBRID_SEAL_ALGORITHM} K1 needs a ${HYBRID_SEAL_ALGORITHM} recovery key; breaking an X25519 one would reveal it`,
+    );
+  }
+  const kem = options.kem === undefined ? {} : { kem: options.kem };
 
   const fields = fieldsOf(material);
-  const oldPublicKey = asPublicKey(base64Decode(material.public_key));
+  // One group, one algorithm: a field under another tag was not sealed to this
+  // group's key, or was swapped for a weaker one.
+  if (fields.some((f) => !f.field.envelope.startsWith(`${current}:`))) {
+    throw new KeyRemovalRefusedError(
+      "inconsistent-material",
+      `a sealed field of the group is not ${current}, the algorithm of its public half`,
+    );
+  }
   const bucket = {
     groupId,
     publicKey: oldPublicKey,
@@ -372,13 +423,20 @@ async function rotation(
   let nonce: Uint8Array | undefined;
   try {
     oldPrivateKey = await unwrap(entry as NonNullable<typeof entry>, holder, tenantId, groupId);
-    if (!timingSafeEqual(await derivePublicKey(oldPrivateKey), oldPublicKey)) {
+    if (
+      !timingSafeEqual(
+        await derivePublicKey(oldPrivateKey, { algorithm: current, ...kem }),
+        oldPublicKey,
+      )
+    ) {
       throw new KeyRemovalRefusedError(
         "inconsistent-material",
         "the group's public half is not the one its bucket unwraps to",
       );
     }
-    nonce = await answer(material.challenge, oldPrivateKey, oldPublicKey, groupId);
+    nonce = await answer(material.challenge, oldPrivateKey, oldPublicKey, groupId, kem);
+    // The algorithm goes in explicitly: with no fields, rotateGroup would
+    // otherwise default to X25519 and a hybrid group would quietly lose it.
     const rotated = await rotateGroup(
       oldPrivateKey,
       fields.map((f) => f.field),
@@ -386,6 +444,7 @@ async function rotation(
       tenantId,
       groupId,
       k0,
+      { algorithm, ...kem },
     );
     newPrivateKey = rotated.privateKey;
 
@@ -492,14 +551,17 @@ async function answer(
   privateKey: PrivateKey,
   publicKey: PublicKey,
   groupId: string,
+  kem: { readonly kem?: HybridKem },
 ): Promise<Uint8Array> {
   let nonce: Uint8Array;
   try {
+    // The public half states the algorithm: a challenge sealed with another one
+    // is refused rather than opened.
     nonce = await open(
       challenge.sealed_nonce,
       privateKey,
       bucketAssociatedData(groupId, `rotation-challenge:${challenge.id}`),
-      publicKey,
+      { recipientPublicKey: publicKey, ...kem },
     );
   } catch {
     throw new KeyRemovalRefusedError(

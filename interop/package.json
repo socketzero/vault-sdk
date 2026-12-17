@@ -1,0 +1,8 @@
+{
+  "name": "vault-sdk-interop",
+  "private": true,
+  "description": "Pins the workerd binary the cross-runtime interop check runs against. Never published.",
+  "devDependencies": {
+    "workerd": "1.20261216.1"
+  }
+}

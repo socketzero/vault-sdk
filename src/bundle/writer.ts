@@ -12,21 +12,30 @@
  */
 
 import { base64Decode, hexDecode, utf8Encode } from "../encoding.js";
+import { envelopeOverhead } from "../envelope.js";
 import type {
   BundleHeaderInput,
   BundleInput,
   ConnectionInput,
   FilterInput,
   KeyGroup,
+  SealAlgorithm,
   SealedEnvelope,
   VisibleValue,
 } from "../types.js";
-import { BundleCapacityError, SEAL_ALGORITHM } from "../types.js";
+import {
+  BundleCapacityError,
+  HYBRID_SEAL_ALGORITHM,
+  SEAL_ALGORITHM,
+  SEAL_ALGORITHMS,
+} from "../types.js";
 import {
   BUCKET_ENTRY_BYTES,
   BUCKET_ENTRY_OFFSET,
   BUNDLE_MAGIC_BYTES,
   BUNDLE_VERSION,
+  BUNDLE_VERSION_HYBRID,
+  BUNDLE_VERSIONS,
   bucketEntryOffset,
   bucketOf,
   CHECKSUM_ALGORITHM,
@@ -42,6 +51,10 @@ import {
   filtEntryOffset,
   GRUP_OFFSET,
   GRUP_RECORD_BYTES,
+  GRUP_V2_KEY_RESERVED_BYTES,
+  GRUP_V2_OFFSET,
+  groupAlgorithmCode,
+  groupPublicKeyBytes,
   grupRecordOffset,
   HEADER_BYTES,
   HEADER_OFFSET,
@@ -74,14 +87,8 @@ import {
  */
 export const BUNDLE_MAX_BYTES = 10 * 1024 * 1024;
 
-/** `eph_pub(32) || nonce(12) || tag(16)` — everything an envelope is but plaintext. */
-const ENVELOPE_OVERHEAD_BYTES = 60;
-
 /** INDX, CONN, GRUP, FILT, STRS. */
 const SECTION_COUNT = 5;
-
-/** K1's public half, sized by the gap the group record leaves for it. */
-const GROUP_PUBLIC_KEY_BYTES = GRUP_OFFSET.GENERATION - GRUP_OFFSET.PUBLIC_KEY;
 
 /** Field names are stored length-prefixed with a uint16. */
 const FIELD_NAME_LENGTH_BYTES = 2;
@@ -234,7 +241,10 @@ interface PlannedBucketEntry {
 
 interface PlannedGroup {
   readonly id: Uint8Array;
+  readonly algorithm: SealAlgorithm;
   readonly publicKey: Uint8Array;
+  /** Version 2 only: where the public half was placed in STRS. */
+  readonly publicOffset: number;
   readonly generation: number;
   readonly bucketOffset: number;
   readonly bucket: readonly PlannedBucketEntry[];
@@ -288,8 +298,8 @@ function planBundle(input: BundleInput): Plan {
 
   const arena = createArena(filtOffset + filtLength);
   const filters = planFilters(input.filters, arena);
-  const groups = planGroups(input.groups, grupOffset, arena);
-  const connections = planConnections(input, connOffset, groupIndices, arena);
+  const groups = planGroups(input.groups, input.header.version, grupOffset, arena);
+  const connections = planConnections(input, connOffset, groupIndices, groups, arena);
 
   const totalBytes = arena.base + arena.cursor;
   if (totalBytes > BUNDLE_MAX_BYTES) {
@@ -364,6 +374,7 @@ function planFilters(filters: readonly FilterInput[], arena: Arena): readonly Pl
 
 function planGroups(
   groups: readonly KeyGroup[],
+  version: number,
   grupSectionOffset: number,
   arena: Arena,
 ): readonly PlannedGroup[] {
@@ -373,15 +384,18 @@ function planGroups(
   let bucketCursor = grupSectionOffset + groups.length * GRUP_RECORD_BYTES;
 
   for (const group of groups) {
+    const id = uuidToBytes(`key group id "${group.groupId}"`, group.groupId);
+    const algorithm = groupAlgorithm(group, version);
+    // Version 2 places the public half first, interned: it is read back to
+    // callers and never written, so it belongs with the immutable values.
+    const publicOffset = version === BUNDLE_VERSION ? 0 : arenaIntern(arena, group.publicKey);
     const bucket = planBucket(group, arena);
     const privateKeyLength = widestWrapped(bucket);
     planned.push({
-      id: uuidToBytes(`key group id "${group.groupId}"`, group.groupId),
-      publicKey: assertByteLength(
-        `key group ${group.groupId} public key`,
-        group.publicKey,
-        GROUP_PUBLIC_KEY_BYTES,
-      ),
+      id,
+      algorithm,
+      publicKey: group.publicKey,
+      publicOffset,
       // `KeyGroup.generation` is required, never defaulted. An absent counter
       // and a counter of zero are different claims and only the caller knows
       // which it means; substituting zero here would let a caller who dropped
@@ -401,6 +415,27 @@ function planGroups(
     bucketCursor += bucket.length * BUCKET_ENTRY_BYTES;
   }
   return planned;
+}
+
+/**
+ * The algorithm a group's public half names, and whether this version can
+ * carry it. Version 1 has 32 inline bytes and no algorithm field, so an X-Wing
+ * group is refused there rather than truncated or reinterpreted.
+ */
+function groupAlgorithm(group: KeyGroup, version: number): SealAlgorithm {
+  const length = group.publicKey.byteLength;
+  const algorithm = SEAL_ALGORITHMS.find((candidate) => groupPublicKeyBytes(candidate) === length);
+  if (algorithm === undefined) {
+    throw new RangeError(
+      `key group ${group.groupId} public key must be ${groupPublicKeyBytes(SEAL_ALGORITHM)} (X25519) or ${groupPublicKeyBytes(HYBRID_SEAL_ALGORITHM)} (X-Wing) bytes, got ${length}`,
+    );
+  }
+  if (version === BUNDLE_VERSION && algorithm !== SEAL_ALGORITHM) {
+    throw new RangeError(
+      `key group ${group.groupId} is ${algorithm}, which only bundle version ${BUNDLE_VERSION_HYBRID} carries`,
+    );
+  }
+  return algorithm;
 }
 
 function planBucket(group: KeyGroup, arena: Arena): readonly PlannedBucketEntry[] {
@@ -438,6 +473,7 @@ function planConnections(
   input: BundleInput,
   connSectionOffset: number,
   groupIndices: ReadonlyMap<string, number>,
+  groups: readonly PlannedGroup[],
   arena: Arena,
 ): readonly PlannedConnection[] {
   const seen = new Set<string>();
@@ -450,6 +486,7 @@ function planConnections(
       connection,
       connRecordOffset(connSectionOffset, index),
       groupIndices,
+      groups,
       input.filters.length,
       arena,
     );
@@ -460,11 +497,13 @@ function planConnection(
   connection: ConnectionInput,
   recordOffset: number,
   groupIndices: ReadonlyMap<string, number>,
+  groups: readonly PlannedGroup[],
   filterCount: number,
   arena: Arena,
 ): PlannedConnection {
   const groupIndex = groupIndices.get(connection.groupId);
-  if (groupIndex === undefined) {
+  const group = groupIndex === undefined ? undefined : groups[groupIndex];
+  if (groupIndex === undefined || group === undefined) {
     throw new RangeError(
       `connection ${connection.connectionId} names key group ${connection.groupId}, which is not in the bundle`,
     );
@@ -502,7 +541,9 @@ function planConnection(
         sealed.map(([name]) => name),
       ),
     ),
-    fields: sealed.map(([name, envelope]) => planField(connection, name, envelope, arena)),
+    fields: sealed.map(([name, envelope]) =>
+      planField(connection, name, envelope, group.algorithm, arena),
+    ),
   };
 }
 
@@ -516,33 +557,38 @@ function planField(
   connection: ConnectionInput,
   name: string,
   envelope: SealedEnvelope,
+  algorithm: SealAlgorithm,
   arena: Arena,
 ): PlannedField {
-  const payload = envelopePayload(connection, name, envelope);
+  const payload = envelopePayload(connection, name, envelope, algorithm);
   return { strsOffset: arenaPlace(arena, payload), sealedLen: payload.byteLength };
 }
 
 /**
  * The envelope's payload, stripped of its algorithm prefix.
  *
- * The prefix is not stored: a bundle speaks one algorithm, and a per-field
- * algorithm string would be a negotiation this format does not have.
+ * The prefix is not stored: a field speaks its group's algorithm, which the
+ * group record carries, and a per-field algorithm string would be a
+ * negotiation this format does not have. So a tag that is not the group's is
+ * refused here — stored without it, it would be opened as the wrong one.
  */
 function envelopePayload(
   connection: ConnectionInput,
   name: string,
   envelope: SealedEnvelope,
+  algorithm: SealAlgorithm,
 ): Uint8Array {
   const separator = envelope.indexOf(":");
-  if (envelope.slice(0, separator) !== SEAL_ALGORITHM) {
+  if (envelope.slice(0, separator) !== algorithm) {
     throw new RangeError(
-      `connection ${connection.connectionId} field "${name}": envelope algorithm must be ${SEAL_ALGORITHM}`,
+      `connection ${connection.connectionId} field "${name}": envelope algorithm must be ${algorithm}, its key group's`,
     );
   }
   const payload = base64Decode(envelope.slice(separator + 1));
-  if (payload.byteLength < ENVELOPE_OVERHEAD_BYTES) {
+  const overhead = envelopeOverhead(algorithm);
+  if (payload.byteLength < overhead) {
     throw new RangeError(
-      `connection ${connection.connectionId} field "${name}": an envelope is at least ${ENVELOPE_OVERHEAD_BYTES} bytes, got ${payload.byteLength}`,
+      `connection ${connection.connectionId} field "${name}": an envelope is at least ${overhead} bytes, got ${payload.byteLength}`,
     );
   }
   return payload;
@@ -703,10 +749,12 @@ function encodeExpiresAt(connection: ConnectionInput): bigint {
 // ---------------------------------------------------------------------------
 
 function assertHeader(header: BundleHeaderInput): void {
-  // The writer implements one layout, so it may only stamp that layout's number.
-  // Letting a caller pick would let them emit a bundle no reader accepts.
-  if (header.version !== BUNDLE_VERSION) {
-    throw new RangeError(`bundle version must be ${BUNDLE_VERSION}, got ${header.version}`);
+  // The writer implements two layouts and stamps the one it was asked for.
+  // Any other number would be a bundle no reader accepts.
+  if (!BUNDLE_VERSIONS.includes(header.version)) {
+    throw new RangeError(
+      `bundle version must be ${BUNDLE_VERSION} or ${BUNDLE_VERSION_HYBRID}, got ${header.version}`,
+    );
   }
   assertUint64("generation", header.generation);
   assertUint64("built_at", header.builtAt);
@@ -840,7 +888,11 @@ function emitGroups(buffer: Uint8Array, view: DataView, plan: Plan): void {
   plan.groups.forEach((group, index) => {
     const at = grupRecordOffset(plan.grupOffset, index);
     buffer.set(group.id, at + GRUP_OFFSET.GROUP_ID);
-    buffer.set(group.publicKey, at + GRUP_OFFSET.PUBLIC_KEY);
+    if (plan.header.version === BUNDLE_VERSION) {
+      buffer.set(group.publicKey, at + GRUP_OFFSET.PUBLIC_KEY);
+    } else {
+      emitGroupKey(buffer, view, at, group);
+    }
     view.setUint32(at + GRUP_OFFSET.GENERATION, group.generation, true);
     view.setUint32(at + GRUP_OFFSET.BUCKET_OFFSET, group.bucketOffset, true);
     view.setUint32(at + GRUP_OFFSET.BUCKET_COUNT, group.bucket.length, true);
@@ -851,6 +903,19 @@ function emitGroups(buffer: Uint8Array, view: DataView, plan: Plan): void {
     });
     emitBucket(buffer, view, group);
   });
+}
+
+/** Version 2's bytes 16..48: where the public half lies, how long, which algorithm. */
+function emitGroupKey(buffer: Uint8Array, view: DataView, at: number, group: PlannedGroup): void {
+  view.setUint32(at + GRUP_V2_OFFSET.PUBLIC_OFFSET, group.publicOffset, true);
+  view.setUint32(at + GRUP_V2_OFFSET.PUBLIC_LENGTH, group.publicKey.byteLength, true);
+  view.setUint32(at + GRUP_V2_OFFSET.ALGORITHM, groupAlgorithmCode(group.algorithm), true);
+  // Reserved, and refused non-zero by the reader: written, not assumed.
+  buffer.fill(
+    0,
+    at + GRUP_V2_OFFSET.KEY_RESERVED,
+    at + GRUP_V2_OFFSET.KEY_RESERVED + GRUP_V2_KEY_RESERVED_BYTES,
+  );
 }
 
 function emitBucket(buffer: Uint8Array, view: DataView, group: PlannedGroup): void {
@@ -889,8 +954,8 @@ function emitArena(buffer: Uint8Array, plan: Plan): void {
  *   than `CONN_MAX_FIELDS`, when the connection count exceeds what the index can
  *   address, or when the bundle would exceed `BUNDLE_MAX_BYTES`.
  * @throws {RangeError} on a malformed input: a connection naming a group that is
- *   not in `groups`, an envelope with the wrong algorithm, or a filter index out
- *   of range.
+ *   not in `groups`, an envelope whose algorithm is not its group's, an X-Wing
+ *   group in a version 1 bundle, or a filter index out of range.
  * @throws {BundleFormatError} propagated from `parseUuid`, when a connection id
  *   is not a canonical lowercase UUID.
  */

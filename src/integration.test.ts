@@ -40,6 +40,7 @@ import {
   type KeyGroup,
   type PrivateKey,
   type PublicKey,
+  SEAL_ALGORITHM,
   type SealedEnvelope,
   type SealedField,
   VaultDecryptionError,
@@ -893,9 +894,11 @@ describe("rotating a key group after a key is removed", () => {
 
   it("refuses to rotate into a bucket no key would survive in", async () => {
     const old = await generateGroup();
-    await expect(rotateGroup(old.privateKey, [], [], TENANT, GROUP_ONE)).rejects.toBeInstanceOf(
-      RangeError,
-    );
+    await expect(
+      rotateGroup(old.privateKey, [], [], TENANT, GROUP_ONE, undefined, {
+        algorithm: SEAL_ALGORITHM,
+      }),
+    ).rejects.toBeInstanceOf(RangeError);
   });
 
   it("fails whole when a field cannot be opened, rather than returning part of a rotation", async () => {

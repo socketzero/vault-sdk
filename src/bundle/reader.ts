@@ -49,6 +49,8 @@ import {
   FieldState,
   type FilterArgsView,
   type KeyGroupView,
+  SEAL_ALGORITHM,
+  type SealAlgorithm,
   type SectionEntry,
   type SectionKindName,
   UnsupportedBundleVersionError,
@@ -59,7 +61,8 @@ import {
   BUCKET_ENTRY_OFFSET,
   BUNDLE_MAGIC,
   BUNDLE_MAGIC_BYTES,
-  BUNDLE_VERSION,
+  BUNDLE_VERSION_HYBRID,
+  BUNDLE_VERSIONS,
   bucketEntryOffset,
   bucketOf,
   CHECKSUM_ALGORITHM,
@@ -77,6 +80,10 @@ import {
   filtEntryOffset,
   GRUP_OFFSET,
   GRUP_RECORD_BYTES,
+  GRUP_V2_KEY_RESERVED_BYTES,
+  GRUP_V2_OFFSET,
+  groupAlgorithmOf,
+  groupPublicKeyBytes,
   grupRecordOffset,
   HEADER_BYTES,
   HEADER_OFFSET,
@@ -104,7 +111,7 @@ const VISIBLE_TYPE = {
   Boolean: 2,
 } as const;
 
-/** K1's public half, in the clear. */
+/** K1's public half, in the clear, inline in a version 1 group record. */
 const PUBLIC_KEY_BYTES = 32;
 
 /**
@@ -158,7 +165,7 @@ function need(cursor: number, bytesNeeded: number, end: number, what: string): v
  * `plain_len` is bounded by `sealed_len`, and that bound is a disclosure
  * control rather than a tidiness check. A field's slot is exactly as wide as
  * the envelope that was published into it; the plaintext is always smaller, by
- * 60 bytes. A `plain_len` larger than `sealed_len` therefore names bytes that
+ * 60 bytes (1148 for X-Wing). A `plain_len` larger than `sealed_len` therefore names bytes that
  * belong to whatever the arena placed next — in a resident buffer, very
  * plausibly another connection's opened plaintext — and `fieldBytes` would hand
  * them back as this field's secret.
@@ -200,7 +207,7 @@ export function readFieldDescriptor(buffer: Uint8Array, descriptorOffset: number
  * must be guaranteed the bytes and the length are already there.
  *
  * The write always fits: an envelope is exactly 60 bytes larger than its
- * plaintext, unconditionally. The check below is against `sealedLen` rather than
+ * plaintext (1148 for X-Wing), unconditionally. The check below is against `sealedLen` rather than
  * `sealedLen - 60` because a group's wrapped private half occupies a slot of the
  * same shape and carries only 28 bytes of overhead.
  *
@@ -401,7 +408,9 @@ export function readBundle(buffer: Uint8Array | ArrayBuffer): BundleView {
   const groupCount = grup.count;
 
   assertEntirelySealed(bytes, view, conn, grup);
-  assertMutableSlotsIsolated(bytes, view, conn, grup, filt, strs);
+  const keysInArena = header.version === BUNDLE_VERSION_HYBRID;
+  if (keysInArena) assertGroupKeys(bytes, view, grup, strs);
+  assertMutableSlotsIsolated(bytes, view, conn, grup, filt, strs, keysInArena);
 
   // ---- shared primitives ------------------------------------------------
 
@@ -704,11 +713,23 @@ export function readBundle(buffer: Uint8Array | ArrayBuffer): BundleView {
       groupIdBytes,
       groupId: () => formatUuid(groupIdBytes()),
       // Branded in place, never copied: `asPublicKey` only asserts the length,
-      // and the slice is exactly the group's 32 bytes where they lie.
+      // and the slice is exactly the group's public half where it lies — inline
+      // in version 1, in STRS in version 2, where `assertGroupKeys` has already
+      // checked the region and the length at load.
       publicKey: () =>
         asPublicKey(
-          slice(recordOffset + GRUP_OFFSET.PUBLIC_KEY, PUBLIC_KEY_BYTES, "a public half"),
+          keysInArena
+            ? slice(
+                view.getUint32(recordOffset + GRUP_V2_OFFSET.PUBLIC_OFFSET, true),
+                view.getUint32(recordOffset + GRUP_V2_OFFSET.PUBLIC_LENGTH, true),
+                "a public half",
+              )
+            : slice(recordOffset + GRUP_OFFSET.PUBLIC_KEY, PUBLIC_KEY_BYTES, "a public half"),
         ),
+      algorithm: (): SealAlgorithm =>
+        keysInArena
+          ? groupAlgorithmOf(view.getUint32(recordOffset + GRUP_V2_OFFSET.ALGORITHM, true))
+          : SEAL_ALGORITHM,
       generation: () => view.getUint32(recordOffset + GRUP_OFFSET.GENERATION, true),
       bucketEntry: (entryIndex: number): BucketEntryView | undefined =>
         Number.isInteger(entryIndex) && entryIndex >= 0 && entryIndex < bucketSize
@@ -852,11 +873,11 @@ function readHeader(bytes: Uint8Array, view: DataView): BundleHeader {
     }
   }
 
-  // One version, in both directions: this reader implements exactly one layout,
-  // and partial understanding of a security artifact is worse than none.
+  // The versions this reader implements, and no other in either direction:
+  // partial understanding of a security artifact is worse than none.
   const version = view.getUint16(HEADER_OFFSET.VERSION, true);
-  if (version !== BUNDLE_VERSION) {
-    throw new UnsupportedBundleVersionError(version, BUNDLE_VERSION);
+  if (!BUNDLE_VERSIONS.includes(version)) {
+    throw new UnsupportedBundleVersionError(version, BUNDLE_VERSION_HYBRID, BUNDLE_VERSIONS);
   }
 
   const flags = view.getUint16(HEADER_OFFSET.FLAGS, true);
@@ -1052,6 +1073,43 @@ function assertSealed(descriptor: FieldDescriptor, what: string): void {
   }
 }
 
+/**
+ * A version 2 group's key fields, all checked at load.
+ *
+ * The algorithm code must be known, its reserved bytes zero, the length the
+ * one its algorithm has, and the region inside STRS. A code forged down to
+ * X25519 leaves a 1216-byte length behind, so it is refused here rather than
+ * handing a relay `algorithm() === X25519` for an X-Wing group. Whether the
+ * region aliases a writable slot is `assertMutableSlotsIsolated`'s to decide.
+ */
+function assertGroupKeys(
+  bytes: Uint8Array,
+  view: DataView,
+  grup: SectionEntry,
+  strs: SectionEntry | undefined,
+): void {
+  for (let g = 0; g < grup.count; g += 1) {
+    const at = grupRecordOffset(grup.offset, g);
+    for (let i = 0; i < GRUP_V2_KEY_RESERVED_BYTES; i += 1) {
+      if (bytes[at + GRUP_V2_OFFSET.KEY_RESERVED + i] !== 0) {
+        throw new BundleFormatError(`the reserved key bytes of group ${g} must be zero`);
+      }
+    }
+    const algorithm = groupAlgorithmOf(view.getUint32(at + GRUP_V2_OFFSET.ALGORITHM, true));
+    const length = view.getUint32(at + GRUP_V2_OFFSET.PUBLIC_LENGTH, true);
+    const expected = groupPublicKeyBytes(algorithm);
+    if (length !== expected) {
+      throw new BundleFormatError(
+        `the public half of group ${g} is ${length} bytes, but ${algorithm === SEAL_ALGORITHM ? "X25519" : "X-Wing"} public halves are ${expected}`,
+      );
+    }
+    const start = view.getUint32(at + GRUP_V2_OFFSET.PUBLIC_OFFSET, true);
+    if (strs === undefined || start < strs.offset || start + length > strs.offset + strs.length) {
+      throw new BundleFormatError(`the public half of group ${g} lies outside the STRS arena`);
+    }
+  }
+}
+
 /** A half-open byte interval `[start, end)` together with what named it. */
 type Region = readonly [start: number, end: number, what: string];
 
@@ -1090,6 +1148,7 @@ function assertMutableSlotsIsolated(
   grup: SectionEntry,
   filt: SectionEntry,
   strs: SectionEntry | undefined,
+  keysInArena: boolean,
 ): void {
   const mutable: Region[] = [];
   const immutable: Region[] = [];
@@ -1137,9 +1196,17 @@ function assertMutableSlotsIsolated(
   }
 
   // Group records: the private-key scratch is mutable; each wrapped bucket entry
-  // is immutable.
+  // is immutable, and so is a version 2 group's public half — `publicKey()` is
+  // the HKDF salt of every open and is printed by tools.
   for (let g = 0; g < grup.count; g += 1) {
     const at = grupRecordOffset(grup.offset, g);
+    if (keysInArena) {
+      addImmutable(
+        view.getUint32(at + GRUP_V2_OFFSET.PUBLIC_OFFSET, true),
+        view.getUint32(at + GRUP_V2_OFFSET.PUBLIC_LENGTH, true),
+        `the public half of group ${g}`,
+      );
+    }
     const bucketOffset = view.getUint32(at + GRUP_OFFSET.BUCKET_OFFSET, true);
     const bucketCount = view.getUint32(at + GRUP_OFFSET.BUCKET_COUNT, true);
     for (let e = 0; e < bucketCount; e += 1) {

@@ -12,8 +12,9 @@ import { generateApiKey } from "./api-key.js";
 import { parseUuid } from "./bundle/layout.js";
 import { writeBundleWithChecksum } from "./bundle/writer.js";
 import { utf8Encode } from "./encoding.js";
-import { fieldAssociatedData, seal } from "./envelope.js";
+import { fieldAssociatedData, type KeyOptions, seal } from "./envelope.js";
 import { buildBucket, generateGroup } from "./group.js";
+import { nobleHybridKem } from "./hybrid-kem.fixture.js";
 import type {
   ApiKeyMaterial,
   BundleInput,
@@ -53,8 +54,12 @@ export interface FixtureSpec {
   readonly keys: readonly ("live" | "test")[];
 }
 
-export async function makeGroup(spec: FixtureSpec, tenantId = TENANT): Promise<FixtureGroup> {
-  const pair = await generateGroup();
+export async function makeGroup(
+  spec: FixtureSpec,
+  tenantId = TENANT,
+  keyOptions: KeyOptions = {},
+): Promise<FixtureGroup> {
+  const pair = await generateGroup(keyOptions);
   const keys = spec.keys.map((environment) => generateApiKey(environment));
   const bucket = await buildBucket(
     pair.privateKey,
@@ -88,6 +93,7 @@ export async function makeConnection(spec: ConnectionSpec): Promise<ConnectionIn
       utf8Encode(value),
       spec.group.pair.publicKey,
       fieldAssociatedData(parseUuid(spec.connectionId), name),
+      { kem: nobleHybridKem },
     );
   }
   return {
@@ -111,10 +117,16 @@ export interface Fixture {
  * The default shape: two groups, three connections, a filter, and a connection
  * that shares an index bucket with another so the probe path is always live.
  */
-export async function makeFixture(tenantId = TENANT): Promise<Fixture> {
+export async function makeFixture(
+  tenantId = TENANT,
+  options: { readonly hybrid?: boolean } = {},
+): Promise<Fixture> {
+  // `hybrid` makes alpha an X-Wing group (noble's KEM, so any Node runs it)
+  // and stamps version 2; beta stays X25519, so the bundle mixes both.
   const alpha = await makeGroup(
     { groupId: makeUuid(0xa1a1a1a1, 1), keys: ["test", "live"] },
     tenantId,
+    options.hybrid ? { algorithm: "xwing-hkdf-aesgcm", kem: nobleHybridKem } : {},
   );
   const beta = await makeGroup({ groupId: makeUuid(0xb2b2b2b2, 2), keys: ["test"] }, tenantId);
 
@@ -147,7 +159,7 @@ export async function makeFixture(tenantId = TENANT): Promise<Fixture> {
   ];
 
   const input: BundleInput = {
-    header: { version: 1, generation: 47n, builtAt: 1_726_000_000_000n },
+    header: { version: options.hybrid ? 2 : 1, generation: 47n, builtAt: 1_726_000_000_000n },
     groups: [alpha.keyGroup, beta.keyGroup],
     connections,
     filters: [{ kind: 1, args: utf8Encode("allow:GET,POST") }],
