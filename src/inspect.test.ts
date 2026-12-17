@@ -8,7 +8,7 @@
 import { describe, expect, it } from "vitest";
 import { readBundle } from "./bundle/reader.js";
 import { writeBundle, writeBundleWithChecksum } from "./bundle/writer.js";
-import { utf8Encode } from "./encoding.js";
+import { hexEncode, utf8Encode } from "./encoding.js";
 import {
   BUNDLE_CAP_BYTES,
   type BundleDump,
@@ -16,6 +16,7 @@ import {
   bundleFromJSON,
   DUMP_FORMAT,
   DUMP_FORMAT_VERSION,
+  type GroupDump,
   inspectBundle,
   RECORD_BYTES,
   revealKey,
@@ -23,7 +24,7 @@ import {
   verifyBundle,
 } from "./inspect.js";
 import { connectionId, flipByte, makeFixture } from "./lifecycle.fixture.js";
-import { FieldState } from "./types.js";
+import { FieldState, HYBRID_SEAL_ALGORITHM, SEAL_ALGORITHM } from "./types.js";
 
 /** JSON.parse(JSON.stringify(x)) — proves the dump really is JSON-safe. */
 function throughJSON(dump: BundleDump): BundleDump {
@@ -685,5 +686,82 @@ describe("a bundle whose checksum was never stamped", () => {
     // bundle, because a broken bundle is exactly when someone reaches for it.
     expect(inspectBundle(view).stats.connectionCount).toBe(3);
     expect((await verifyBundle(view)).checksumValid).toBe(false);
+  });
+});
+
+describe("a version 2 bundle carrying an X-Wing group", () => {
+  async function hybrid() {
+    return makeFixture(undefined, { hybrid: true });
+  }
+
+  it("names each group's algorithm and gives its whole public half", async () => {
+    const { bytes, groups } = await hybrid();
+    const dump = throughJSON(inspectBundle(readBundle(bytes)));
+
+    expect(dump.header.version).toBe(2);
+    expect(dump.groups[0]?.algorithm).toBe(HYBRID_SEAL_ALGORITHM);
+    expect(dump.groups[0]?.publicKey).toBe(
+      hexEncode(groups[0]?.pair.publicKey ?? new Uint8Array()),
+    );
+    expect(dump.groups[0]?.publicKey).toHaveLength(1216 * 2);
+    expect(dump.groups[1]?.algorithm).toBe(SEAL_ALGORITHM);
+  });
+
+  it("renders each sealed field with its group's tag, as the writer was handed it", async () => {
+    const { bytes, input } = await hybrid();
+    const dump = inspectBundle(readBundle(bytes));
+    dump.connections.forEach((connection, index) => {
+      expect(Object.keys(connection.sealed)).not.toHaveLength(0);
+      for (const [name, field] of Object.entries(connection.sealed)) {
+        expect(field.state).toBe("sealed");
+        if (field.state !== "sealed") continue;
+        expect(field.envelope).toBe(input.connections[index]?.sealed[name]);
+      }
+    });
+    expect(dump.connections[0]?.sealed["username"]).toMatchObject({
+      envelope: expect.stringMatching(/^xwing-hkdf-aesgcm:/),
+    });
+    expect(dump.connections[2]?.sealed["apiKey"]).toMatchObject({
+      envelope: expect.stringMatching(/^x25519-hkdf-aesgcm:/),
+    });
+  });
+
+  it("reproduces the original bytes exactly, bin -> JSON -> bin", async () => {
+    const { bytes } = await hybrid();
+    const rebuilt = await writeBundleWithChecksum(
+      bundleFromJSON(throughJSON(inspectBundle(readBundle(bytes)))),
+    );
+    expect(hexEncode(rebuilt)).toBe(hexEncode(bytes));
+  });
+
+  it("verifies clean", async () => {
+    const { bytes } = await hybrid();
+    const report = await verifyBundle(readBundle(bytes));
+    expect(report.problems).toEqual([]);
+    expect(report.ok).toBe(true);
+  });
+
+  it.each([
+    ["an algorithm that is not the public half's", SEAL_ALGORITHM],
+    ["an algorithm it does not know", "rsa-oaep"],
+  ])("refuses a group dump naming %s", async (_label, algorithm) => {
+    const { bytes } = await hybrid();
+    const dump = throughJSON(inspectBundle(readBundle(bytes)));
+    const [first, ...rest] = dump.groups;
+    const edited = {
+      ...dump,
+      groups: [{ ...first, algorithm } as GroupDump, ...rest],
+    };
+    expect(() => bundleFromJSON(edited)).toThrow(BundleDumpError);
+    expect(() => bundleFromJSON(edited)).toThrow(/algorithm/);
+  });
+
+  it("still rebuilds a group dump with no algorithm, from the public half's length", async () => {
+    // A hand-written dump need not say it: the length already does.
+    const { bytes } = await hybrid();
+    const dump = throughJSON(inspectBundle(readBundle(bytes)));
+    const groups = dump.groups.map(({ algorithm: _dropped, ...group }) => group);
+    const rebuilt = await writeBundleWithChecksum(bundleFromJSON({ ...dump, groups }));
+    expect(hexEncode(rebuilt)).toBe(hexEncode(bytes));
   });
 });
