@@ -9,7 +9,7 @@
  * group.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { deriveKeyIdHex, generateApiKey } from "./api-key.js";
 import { KeyGroupRegistrarError } from "./bootstrap.js";
 import { parseUuid } from "./bundle/layout.js";
@@ -23,6 +23,7 @@ import {
 } from "./envelope.js";
 import { buildBucket, findBucketEntry, generateGroup, unwrap } from "./group.js";
 import { nobleHybridKem } from "./hybrid-kem.fixture.js";
+import type { HybridKem } from "./hybrid-kem.js";
 import { openRecovery, sealRecovery } from "./recovery.js";
 import { httpKeyGroupRotator } from "./registrar-http.js";
 import {
@@ -1126,6 +1127,31 @@ describe("removeKey across algorithms", () => {
     await expect(removeKey(removal(s))).rejects.toMatchObject({
       reason: "inconsistent-material",
     });
+    expect(s.rotator.commits).toEqual([]);
+  });
+
+  it("refuses an X-Wing challenge to an X25519 group without handing it to the KEM", async () => {
+    const strong = await generateGroup({ algorithm: H, kem });
+    const s = await setup(SEAL_ALGORITHM, {
+      tamper: async (m) => ({
+        ...m,
+        challenge: {
+          ...m.challenge,
+          sealed_nonce: await seal(
+            new Uint8Array(32),
+            strong.publicKey,
+            bucketAssociatedData(GROUP_ID, `rotation-challenge:${CHALLENGE_ID}`),
+            { kem },
+          ),
+        },
+      }),
+    });
+    const watched: HybridKem = { ...kem, decapsulate: vi.fn(kem.decapsulate) };
+
+    await expect(removeKey(removal(s, { kem: watched }))).rejects.toMatchObject({
+      reason: "inconsistent-material",
+    });
+    expect(watched.decapsulate).not.toHaveBeenCalled();
     expect(s.rotator.commits).toEqual([]);
   });
 });

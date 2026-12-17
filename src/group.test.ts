@@ -831,6 +831,38 @@ describe("rotateGroup across algorithms", () => {
     expect(a.publicKey).toEqual(kept);
   });
 
+  it("refuses an X25519 recovery key before opening a hybrid field or generating", async () => {
+    const old = await generateGroup({ algorithm: H, kem });
+    const weakK0 = await generateGroup();
+    const sealed = await fields(old.publicKey, ["password"]);
+    const watched: HybridKem = {
+      derivePublicKey: vi.fn(kem.derivePublicKey),
+      encapsulate: vi.fn(kem.encapsulate),
+      decapsulate: vi.fn(kem.decapsulate),
+    };
+
+    await expect(
+      rotateGroup(old.privateKey, sealed, [apiKeyBytes()], TENANT, GROUP, weakK0.publicKey, {
+        kem: watched,
+      }),
+    ).rejects.toThrow(/cannot be sealed to a x25519-hkdf-aesgcm recovery key/);
+    expect(watched.derivePublicKey).not.toHaveBeenCalled();
+    expect(watched.encapsulate).not.toHaveBeenCalled();
+    expect(watched.decapsulate).not.toHaveBeenCalled();
+  });
+
+  it("derives the outgoing public key once, not once per field", async () => {
+    const old = await generateGroup({ algorithm: H, kem });
+    const sealed = await fields(old.publicKey, ["a", "b", "c"]);
+    const watched: HybridKem = { ...kem, derivePublicKey: vi.fn(kem.derivePublicKey) };
+
+    await rotateGroup(old.privateKey, sealed, [apiKeyBytes()], TENANT, GROUP, undefined, {
+      kem: watched,
+    });
+    // One for the outgoing K1, one for the new one.
+    expect(watched.derivePublicKey).toHaveBeenCalledTimes(2);
+  });
+
   it("fails as decryption when a hybrid field was sealed to another group", async () => {
     // One group's fields swapped for envelopes sealed to another X-Wing key
     // fail as decryption, never as a silent partial result.

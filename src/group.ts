@@ -407,8 +407,9 @@ export async function rotateGroup(
   const { publicKey, privateKey } = await generateGroup({ algorithm, ...kem });
 
   // The outgoing public half is half of the HKDF salt every `open` rebuilds;
-  // deriving it once here saves a derivation per field. It also states the
-  // algorithm, so a field swapped for another algorithm's is refused.
+  // deriving it once here saves a derivation per field. It is not a guard:
+  // `current` comes from the fields' own tags, and `fieldsAlgorithm` has
+  // already refused a mixed set.
   const opening: OpenOptions =
     current === undefined
       ? kem
