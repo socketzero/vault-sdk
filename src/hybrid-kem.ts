@@ -45,6 +45,11 @@ export interface HybridKemEncapsulation {
 /**
  * X-Wing, as the envelope needs it. Byte lengths are checked by the caller of
  * the port, so a wrong-sized return is a loud `VaultError`, not a bad envelope.
+ *
+ * Every method must resolve to arrays of its own that nothing writes to again.
+ * The SDK copies them when the promise settles, but a port that overwrites a
+ * shared buffer before then (a wasm KEM under concurrent calls) cannot be
+ * defended against and seals envelopes nobody can open.
  */
 export interface HybridKem {
   /** The 1216-byte public key a 32-byte seed expands to. */
@@ -133,6 +138,8 @@ export const webCryptoHybridKem: HybridKem = {
  * A port is caller-supplied code. One that returns the wrong number of bytes
  * would otherwise produce an envelope nobody can open, or an HKDF over a
  * truncated secret, with no error anywhere. These make it loud at the boundary.
+ * What a port returns is copied: one that hands out views of a buffer it reuses
+ * would otherwise change a ciphertext or public key the SDK still holds.
  */
 
 function requireLength(bytes: Uint8Array, expected: number, what: string): Uint8Array {
@@ -142,10 +149,15 @@ function requireLength(bytes: Uint8Array, expected: number, what: string): Uint8
   return bytes;
 }
 
+/** `requireLength` on a port's output, returning a copy the port cannot touch. */
+function ownCopy(bytes: Uint8Array, expected: number, what: string): Uint8Array {
+  return new Uint8Array(requireLength(bytes, expected, what));
+}
+
 /** `kem.derivePublicKey`, lengths checked both ways. */
 export async function kemPublicKey(kem: HybridKem, seed: Uint8Array): Promise<Uint8Array> {
   requireLength(seed, XWING_SEED_BYTES, "an X-Wing seed");
-  return requireLength(
+  return ownCopy(
     await kem.derivePublicKey(seed),
     XWING_PUBLIC_KEY_BYTES,
     "the KEM's X-Wing public key",
@@ -160,12 +172,12 @@ export async function kemEncapsulate(
   requireLength(publicKey, XWING_PUBLIC_KEY_BYTES, "an X-Wing public key");
   const { sharedSecret, ciphertext } = await kem.encapsulate(publicKey);
   return {
-    sharedSecret: requireLength(
+    sharedSecret: ownCopy(
       sharedSecret,
       XWING_SHARED_SECRET_BYTES,
       "the KEM's X-Wing shared secret",
     ),
-    ciphertext: requireLength(ciphertext, XWING_CIPHERTEXT_BYTES, "the KEM's X-Wing ciphertext"),
+    ciphertext: ownCopy(ciphertext, XWING_CIPHERTEXT_BYTES, "the KEM's X-Wing ciphertext"),
   };
 }
 
@@ -180,7 +192,7 @@ export async function kemDecapsulate(
 ): Promise<Uint8Array> {
   requireLength(seed, XWING_SEED_BYTES, "an X-Wing seed");
   requireLength(ciphertext, XWING_CIPHERTEXT_BYTES, "an X-Wing ciphertext");
-  return requireLength(
+  return ownCopy(
     await kem.decapsulate(seed, ciphertext),
     XWING_SHARED_SECRET_BYTES,
     "the KEM's X-Wing shared secret",

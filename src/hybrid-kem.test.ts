@@ -6,6 +6,7 @@ import {
   nobleCrypto,
   nobleEncapsulateDerand,
   nobleHybridKem,
+  reusingHybridKem,
   type StubCall,
 } from "./hybrid-kem.fixture.js";
 import {
@@ -247,5 +248,21 @@ describe("checked port calls", () => {
     await expect(
       kemDecapsulate(lying({ decapsulate: async () => new Uint8Array(0) }), seed, ciphertext),
     ).rejects.toThrow("the KEM's X-Wing shared secret must be 32 bytes, received 0");
+  });
+
+  it("copy what a port returns, so a port that reuses its buffer cannot change it later", async () => {
+    const port = reusingHybridKem();
+    const real = await kemPublicKey(port, seed);
+    const kept = Uint8Array.from(real);
+    const { sharedSecret, ciphertext: sent } = await kemEncapsulate(port, real);
+    const keptSecret = Uint8Array.from(sharedSecret);
+    const keptCiphertext = Uint8Array.from(sent);
+    const opened = await kemDecapsulate(port, seed, sent);
+    await kemPublicKey(port, new Uint8Array(XWING_SEED_BYTES).fill(7));
+
+    expect(real).toEqual(kept);
+    expect(sharedSecret).toEqual(keptSecret);
+    expect(sent).toEqual(keptCiphertext);
+    expect(opened).toEqual(keptSecret);
   });
 });

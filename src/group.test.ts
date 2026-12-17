@@ -11,7 +11,7 @@ import {
   WRAPPED_PRIVATE_KEY_BYTES,
   wrap,
 } from "./group.js";
-import { nobleHybridKem } from "./hybrid-kem.fixture.js";
+import { nobleHybridKem, reusingHybridKem } from "./hybrid-kem.fixture.js";
 import type { HybridKem } from "./hybrid-kem.js";
 import { openRecovery } from "./recovery.js";
 import type {
@@ -802,6 +802,33 @@ describe("rotateGroup across algorithms", () => {
       { kem },
     );
     expect(Array.from(k1)).toEqual(Array.from(rotation.privateKey));
+  });
+
+  it("reseals fields that open through a port reusing one output buffer", async () => {
+    const reusing = reusingHybridKem();
+    const old = await generateGroup({ algorithm: H, kem });
+    const sealed = await fields(old.publicKey, ["a", "b", "c", "d", "e", "f"]);
+    const rotation = await rotateGroup(
+      old.privateKey,
+      sealed,
+      [apiKeyBytes()],
+      TENANT,
+      GROUP,
+      undefined,
+      { kem: reusing },
+    );
+
+    for (const field of rotation.fields) {
+      expect(await opened(field, rotation.privateKey)).toBe(`value of ${field.identity.fieldName}`);
+    }
+  });
+
+  it("keeps a generated public key when the port derives the next one", async () => {
+    const reusing = reusingHybridKem();
+    const a = await generateGroup({ algorithm: H, kem: reusing });
+    const kept = Uint8Array.from(a.publicKey);
+    await generateGroup({ algorithm: H, kem: reusing });
+    expect(a.publicKey).toEqual(kept);
   });
 
   it("fails as decryption when a hybrid field was sealed to another group", async () => {

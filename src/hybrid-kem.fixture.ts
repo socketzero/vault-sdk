@@ -33,6 +33,32 @@ export const nobleHybridKem: HybridKem = {
   },
 };
 
+/**
+ * noble's X-Wing, writing public keys and encapsulations into one buffer and
+ * returning views of it, as a wasm-backed KEM typically does: each call
+ * overwrites what the previous one returned. Decapsulation stays fresh, because
+ * a shared secret overwritten before the SDK even resumes cannot be defended
+ * against; the port contract forbids that.
+ */
+export function reusingHybridKem(): HybridKem {
+  const scratch = new Uint8Array(1216 + 1120 + 32);
+  return {
+    async derivePublicKey(seed) {
+      scratch.set(ml_kem768_x25519.getPublicKey(seed));
+      return scratch.subarray(0, 1216);
+    },
+    async encapsulate(publicKey) {
+      const { cipherText, sharedSecret } = ml_kem768_x25519.encapsulate(publicKey);
+      scratch.set(cipherText);
+      scratch.set(sharedSecret, 1120);
+      return { ciphertext: scratch.subarray(0, 1120), sharedSecret: scratch.subarray(1120, 1152) };
+    },
+    async decapsulate(seed, ciphertext) {
+      return ml_kem768_x25519.decapsulate(ciphertext, seed);
+    },
+  };
+}
+
 /** Derandomised X-Wing encapsulation, which Web Crypto does not offer. */
 export function nobleEncapsulateDerand(
   publicKey: Uint8Array,
