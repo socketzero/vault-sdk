@@ -38,8 +38,52 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
-      # typecheck + biome + vitest under the 100% coverage threshold
+      # typecheck + biome + vitest under the 100% coverage threshold. On Node 24
+      # the native X-Wing test must find MLKEM768-X25519, so a runner image that
+      # lost it fails here instead of skipping.
       - run: npm run check
+        env:
+          VAULT_SDK_REQUIRE_NATIVE_XWING: ${{ matrix.node == '24' && '1' || '' }}
+
+      # The native X-Wing tests are `runIf(native)`: skipped, they pass. Node 24
+      # is where they are the only real-implementation coverage of the default
+      # adapter, so a skip there is a failure.
+      - name: Assert the native X-Wing tests ran on Node 24
+        if: matrix.node == '24'
+        run: |
+          npx vitest run --reporter=json --outputFile="$RUNNER_TEMP/report.json" > /dev/null
+          node interop/assert-native-ran.mjs "$RUNNER_TEMP/report.json"
+
+  interop:
+    name: Interop, Node 24 and workerd
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+
+      # workerd is a test tool, never a dependency of the package: it lives in
+      # interop/package.json with an exact version and a lockfile, so the binary
+      # is the one reviewed, not whatever a range resolves to this week.
+      - name: Install the pinned workerd
+        run: |
+          npm ci --prefix interop
+          node -e 'const v = require("./interop/node_modules/workerd/package.json").version; if (v !== "1.20261216.1") { console.error("workerd is " + v + ", expected 1.20261216.1"); process.exit(1); }'
+
+      # Both runtimes use their native MLKEM768-X25519 (workerd needs the
+      # webcrypto_modern_algorithms flag, which the script sets). Each seals a
+      # version 2 bundle and the other opens it.
+      - name: Seal on one runtime, open on the other
+        run: node interop/run.mjs
+        env:
+          WORKERD_BIN: ${{ github.workspace }}/interop/node_modules/workerd/bin/workerd
 
   package:
     name: Tarball contents
@@ -102,6 +146,39 @@ jobs:
             process.exit(1);
           }
           console.log("shape ok — declarations documented, JS stripped");
+          JS
+
+      # The hybrid envelope's reference implementation is a test-only
+      # dependency. If it, or any runtime dependency, reaches the tarball, the
+      # package stops being the zero-dependency Web Crypto library it claims.
+      - name: Assert no @noble import and no runtime dependency ships
+        run: |
+          npm pack --silent > /dev/null
+          rm -rf /tmp/noble && mkdir -p /tmp/noble && tar xzf socket0-vault-sdk-*.tgz -C /tmp/noble
+          node --input-type=module <<'JS'
+          import { readFileSync, readdirSync, statSync } from "node:fs";
+          import { join } from "node:path";
+          const root = "/tmp/noble/package";
+          const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+          for (const field of ["dependencies", "peerDependencies", "optionalDependencies", "bundledDependencies"]) {
+            if (Object.keys(manifest[field] ?? {}).length > 0) {
+              console.error(`the published package.json declares ${field}: ${Object.keys(manifest[field]).join(", ")}`);
+              process.exit(1);
+            }
+          }
+          const walk = (dir) =>
+            readdirSync(dir).flatMap((name) => {
+              const path = join(dir, name);
+              return statSync(path).isDirectory() ? walk(path) : [path];
+            });
+          // The README may name the test reference; code may not.
+          const code = [...walk(join(root, "dist")), ...walk(join(root, "bin"))];
+          const offenders = code.filter((path) => /noble/i.test(readFileSync(path, "utf8")));
+          if (offenders.length > 0) {
+            console.error("these shipped files mention noble:\n  " + offenders.join("\n  "));
+            process.exit(1);
+          }
+          console.log("no runtime dependency, no @noble in the tarball");
           JS
 
       # The package is ESM with an exports map; prove a consumer can actually
