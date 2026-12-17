@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/socketzero/vault-sdk/compare/v0.7.0...v0.7.1) (2026-12-17)
+
+
+### Documentation
+
+* **readme:** link the promo video (16) ([#17](https://github.com/socketzero/vault-sdk/issues/17)) ([3880c99](https://github.com/socketzero/vault-sdk/commit/3880c99abacf083741118ba52e23fe649db689c3))
+
 ## [0.7.0](https://github.com/socketzero/vault-sdk/compare/v0.6.0...v0.7.0) (2026-12-17)
 
 
