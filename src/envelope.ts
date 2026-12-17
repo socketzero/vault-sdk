@@ -8,6 +8,19 @@
  *     ct || tag  = AES-256-GCM(key, nonce, plaintext, aad=AAD(connection_id, field_name))
  *     envelope   = "x25519-hkdf-aesgcm:" + b64(eph.pub || nonce || ct || tag)
  *
+ * And the opt-in hybrid, X-Wing (X25519 + ML-KEM-768), one encapsulation per
+ * envelope, chosen by the recipient's public half (1216 bytes, not 32):
+ *
+ *     (ss, kem_ct) = X-Wing.Encapsulate(group_pub)
+ *     key        = HKDF-SHA256(ikm=ss, salt=kem_ct || group_pub, info="socket0/v2", 32)
+ *     nonce      = random(12)
+ *     ct || tag  = AES-256-GCM(key, nonce, plaintext, aad)       aad unchanged
+ *     envelope   = "xwing-hkdf-aesgcm:" + b64(kem_ct || nonce || ct || tag)
+ *
+ * X-Wing goes through a `HybridKem` port (`hybrid-kem.ts`): Web Crypto's own
+ * by default, the caller's `kem` where the runtime has none. Never a silent
+ * fallback to X25519.
+ *
  * Web Crypto only — `globalThis.crypto.subtle`. No `node:crypto`, no wasm, no
  * third-party crypto library.
  *
@@ -17,21 +30,35 @@
  */
 
 import { base64Decode, base64Encode, utf8Encode } from "./encoding.js";
+import {
+  type HybridKem,
+  kemDecapsulate,
+  kemEncapsulate,
+  kemPublicKey,
+  webCryptoHybridKem,
+  XWING_CIPHERTEXT_BYTES,
+} from "./hybrid-kem.js";
 import type {
   AssociatedData,
   EnvelopeParts,
   GroupKeyPair,
   PrivateKey,
   PublicKey,
+  SealAlgorithm,
   SealedEnvelope,
 } from "./types.js";
 import {
   asPrivateKey,
   asPublicKey,
   EnvelopeFormatError,
+  HYBRID_SEAL_ALGORITHM,
   SEAL_ALGORITHM,
+  SEAL_ALGORITHMS,
   VaultDecryptionError,
   VaultError,
+  X25519_PRIVATE_KEY_BYTES,
+  X25519_PUBLIC_KEY_BYTES,
+  XWING_PUBLIC_KEY_BYTES,
 } from "./types.js";
 
 /** `eph_pub`. */
@@ -47,8 +74,15 @@ export const TAG_BYTES = 16;
  * bundle's in-place write-back cache possible at all.
  */
 export const ENVELOPE_OVERHEAD_BYTES = 60;
+/**
+ * `1120 + 12 + 16`: the X-Wing envelope's fixed overhead. As constant as the
+ * X25519 one, so the in-place write-back still fits, with a larger margin.
+ */
+export const HYBRID_ENVELOPE_OVERHEAD_BYTES = 1148;
 /** The HKDF info string for the content key. */
 export const HKDF_INFO_ENVELOPE = "socket0/v1";
+/** The HKDF info string for the hybrid content key: never the same key as v1's. */
+export const HKDF_INFO_HYBRID_ENVELOPE = "socket0/v2";
 /** The X25519 base point, used to recover a public half from a private one. */
 export const X25519_BASE_POINT_BYTES = 32;
 /** A connection id is a UUID: sixteen raw bytes. */
@@ -182,32 +216,36 @@ async function publicKeyOf(privateKey: CryptoKey): Promise<Uint8Array> {
   );
 }
 
-/**
- * `HKDF-SHA256(ikm=X25519(priv, pub), salt=eph_pub || group_pub, info="socket0/v1", 32)`.
- *
- * The salt is the transcript of the exchange, so a content key is bound to both
- * halves that produced it: the same ephemeral public key replayed against a
- * different group derives an unrelated key rather than a related one.
- */
-async function deriveContentKey(
-  privateKey: CryptoKey,
-  peerPublicKey: CryptoKey,
-  ephemeralPublicKey: Uint8Array,
-  recipientPublicKey: Uint8Array,
-): Promise<CryptoKey> {
-  const subtle = globalThis.crypto.subtle;
-  const sharedSecret = await subtle.deriveBits(
+/** `X25519(priv, pub)`, the 32-byte shared secret. */
+function x25519SharedSecret(privateKey: CryptoKey, peerPublicKey: CryptoKey): Promise<ArrayBuffer> {
+  return globalThis.crypto.subtle.deriveBits(
     { ...X25519_ALGORITHM, public: peerPublicKey },
     privateKey,
     X25519_KEY_BYTES * 8,
   );
+}
+
+/**
+ * `HKDF-SHA256(ikm=shared, salt=encapsulation || group_pub, info, 32)`.
+ *
+ * The salt is the transcript of the exchange, so a content key is bound to both
+ * halves that produced it: the same encapsulation replayed against a different
+ * group derives an unrelated key rather than a related one.
+ */
+async function deriveContentKey(
+  sharedSecret: ArrayBuffer | Uint8Array<ArrayBuffer>,
+  encapsulation: Uint8Array,
+  recipientPublicKey: Uint8Array,
+  info: string,
+): Promise<CryptoKey> {
+  const subtle = globalThis.crypto.subtle;
   const extractionKey = await subtle.importKey("raw", sharedSecret, "HKDF", false, ["deriveBits"]);
   const contentKeyBits = await subtle.deriveBits(
     {
       name: "HKDF",
       hash: "SHA-256",
-      salt: concatBytes(ephemeralPublicKey, recipientPublicKey),
-      info: utf8Encode(HKDF_INFO_ENVELOPE),
+      salt: concatBytes(encapsulation, recipientPublicKey),
+      info: utf8Encode(info),
     },
     extractionKey,
     CONTENT_KEY_BITS,
@@ -216,6 +254,44 @@ async function deriveContentKey(
     "encrypt",
     "decrypt",
   ]);
+}
+
+/**
+ * The algorithm a recipient's public half seals with, or a loud `VaultError`.
+ * The length is the only thing that says which, so a wrong length is a caller
+ * bug, never a decryption failure.
+ */
+function publicKeyAlgorithm(publicKey: Uint8Array, role: string): SealAlgorithm {
+  if (publicKey.length === X25519_PUBLIC_KEY_BYTES) return SEAL_ALGORITHM;
+  if (publicKey.length === XWING_PUBLIC_KEY_BYTES) return HYBRID_SEAL_ALGORITHM;
+  throw new VaultError(
+    `${role} must be ${X25519_PUBLIC_KEY_BYTES} (X25519) or ${XWING_PUBLIC_KEY_BYTES} (X-Wing) raw bytes, received ${publicKey.length}`,
+  );
+}
+
+/**
+ * The algorithm a caller asked for, X25519 when it asked for none.
+ *
+ * @throws {VaultError} for a name this library does not speak, which only an
+ *   untyped caller can pass.
+ */
+export function requestedAlgorithm(algorithm: SealAlgorithm | undefined): SealAlgorithm {
+  if (algorithm === undefined) return SEAL_ALGORITHM;
+  if (!SEAL_ALGORITHMS.includes(algorithm)) {
+    throw new VaultError(
+      `unsupported algorithm "${String(algorithm).slice(0, ALGORITHM_QUOTE_LIMIT)}"`,
+    );
+  }
+  return algorithm;
+}
+
+/** Bytes the key exchange takes at the front of a payload. */
+function encapsulationBytes(algorithm: SealAlgorithm): number {
+  if (algorithm === SEAL_ALGORITHM) return EPHEMERAL_PUBLIC_KEY_BYTES;
+  if (algorithm === HYBRID_SEAL_ALGORITHM) return XWING_CIPHERTEXT_BYTES;
+  throw new EnvelopeFormatError(
+    `unsupported envelope algorithm "${String(algorithm).slice(0, ALGORITHM_QUOTE_LIMIT)}"`,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -230,14 +306,45 @@ export async function generateX25519KeyPair(): Promise<GroupKeyPair> {
   return { privateKey, publicKey: await derivePublicKey(privateKey) };
 }
 
+/** Which algorithm a key operation is for, and the KEM to do X-Wing with. */
+export interface KeyOptions {
+  /** Default `SEAL_ALGORITHM` (X25519). */
+  readonly algorithm?: SealAlgorithm;
+  /** Default `webCryptoHybridKem`. Only consulted for X-Wing. */
+  readonly kem?: HybridKem;
+}
+
 /**
- * Recover the public half of an X25519 private key, as `X25519(priv, basepoint)`.
+ * A fresh keypair: X25519 by default, X-Wing when asked. The private half is
+ * 32 random bytes either way — a scalar, or the seed X-Wing expands.
  *
- * Needed because `open` must reconstruct the HKDF salt `eph.pub || group_pub`
- * and a caller may hold only the unwrapped private half.
+ * A fresh seed, always: an X25519 private half reused as an X-Wing seed is
+ * revealed by whoever breaks the X25519 public half it already has.
  */
-export async function derivePublicKey(privateKey: PrivateKey): Promise<PublicKey> {
-  return asPublicKey(await publicKeyOf(await importPrivateKey(privateKey)));
+export async function generateKeyPair(options: KeyOptions = {}): Promise<GroupKeyPair> {
+  const algorithm = requestedAlgorithm(options.algorithm);
+  if (algorithm === SEAL_ALGORITHM) return generateX25519KeyPair();
+  const privateKey = asPrivateKey(randomBytes(X25519_PRIVATE_KEY_BYTES));
+  return { privateKey, publicKey: await derivePublicKey(privateKey, options) };
+}
+
+/**
+ * Recover the public half of a private one: `X25519(priv, basepoint)` by
+ * default, the 1216-byte X-Wing key the seed expands to when asked.
+ *
+ * Needed because `open` must reconstruct the HKDF salt `encapsulation || group_pub`
+ * and a caller may hold only the unwrapped private half.
+ *
+ * @throws {HybridKemUnavailableError} for X-Wing on a runtime without it and no `kem`.
+ */
+export async function derivePublicKey(
+  privateKey: PrivateKey,
+  options: KeyOptions = {},
+): Promise<PublicKey> {
+  if (requestedAlgorithm(options.algorithm) === SEAL_ALGORITHM) {
+    return asPublicKey(await publicKeyOf(await importPrivateKey(privateKey)));
+  }
+  return asPublicKey(await kemPublicKey(options.kem ?? webCryptoHybridKem, privateKey));
 }
 
 /**
@@ -306,11 +413,14 @@ export function bucketAssociatedData(groupId: string, keyId: string): Associated
  * id stops it being moved to another group.
  */
 export function recoveryAssociatedData(groupId: string, k1PublicKey: PublicKey): AssociatedData {
-  return associatedData(
-    groupId,
-    "recovery",
-    assertX25519KeyLength(k1PublicKey, "an X25519 public key"),
-  );
+  publicKeyAlgorithm(k1PublicKey, "a K1 public key");
+  return associatedData(groupId, "recovery", k1PublicKey);
+}
+
+/** What `seal` may be told beyond the recipient. */
+export interface SealOptions {
+  /** The X-Wing KEM, for a 1216-byte recipient. Default `webCryptoHybridKem`. */
+  readonly kem?: HybridKem;
 }
 
 /**
@@ -319,24 +429,45 @@ export function recoveryAssociatedData(groupId: string, k1PublicKey: PublicKey):
  * **Needs no secret.** That is what lets the control plane and the credential
  * broker store what they cannot read.
  *
+ * The recipient's length picks the algorithm: 32 bytes seals X25519, 1216
+ * bytes seals X-Wing. There is no other way to ask for either.
+ *
  * @param plaintext the value.
- * @param recipientPublicKey K1's public half, 32 raw bytes.
+ * @param recipientPublicKey K1's public half, 32 or 1216 raw bytes.
  * @param aad identity binding — build it with `fieldAssociatedData`.
+ * @param options `kem`, for X-Wing where Web Crypto has none.
+ * @throws {HybridKemUnavailableError} sealing X-Wing on a runtime without it and no `kem`.
  */
 export async function seal(
   plaintext: Uint8Array,
   recipientPublicKey: PublicKey,
   aad: AssociatedData,
+  options: SealOptions = {},
 ): Promise<SealedEnvelope> {
-  const recipient = await importPublicKey(recipientPublicKey);
-  const ephemeralPrivate = await importPrivateKey(randomBytes(X25519_KEY_BYTES));
-  const ephemeralPublicKey = await publicKeyOf(ephemeralPrivate);
-  const contentKey = await deriveContentKey(
-    ephemeralPrivate,
-    recipient,
-    ephemeralPublicKey,
-    recipientPublicKey,
-  );
+  const algorithm = publicKeyAlgorithm(recipientPublicKey, "a recipient public key");
+  let encapsulation: Uint8Array;
+  let contentKey: CryptoKey;
+  if (algorithm === SEAL_ALGORITHM) {
+    const recipient = await importPublicKey(recipientPublicKey);
+    const ephemeralPrivate = await importPrivateKey(randomBytes(X25519_KEY_BYTES));
+    encapsulation = await publicKeyOf(ephemeralPrivate);
+    contentKey = await deriveContentKey(
+      await x25519SharedSecret(ephemeralPrivate, recipient),
+      encapsulation,
+      recipientPublicKey,
+      HKDF_INFO_ENVELOPE,
+    );
+  } else {
+    const kem = options.kem ?? webCryptoHybridKem;
+    const { sharedSecret, ciphertext } = await kemEncapsulate(kem, recipientPublicKey);
+    encapsulation = ciphertext;
+    contentKey = await deriveContentKey(
+      asBufferSource(sharedSecret),
+      encapsulation,
+      recipientPublicKey,
+      HKDF_INFO_HYBRID_ENVELOPE,
+    );
+  }
   const nonce = randomBytes(NONCE_BYTES);
   const ciphertextAndTag = new Uint8Array(
     await globalThis.crypto.subtle.encrypt(
@@ -345,18 +476,40 @@ export async function seal(
       asBufferSource(plaintext),
     ),
   );
-  return formatEnvelope(concatBytes(ephemeralPublicKey, nonce, ciphertextAndTag));
+  return formatEnvelope(concatBytes(encapsulation, nonce, ciphertextAndTag), algorithm);
+}
+
+/** What `open` may be told beyond the envelope, the key and the AAD. */
+export interface OpenOptions {
+  /**
+   * The algorithm the caller expects. A tagged envelope of another algorithm
+   * is refused (a downgrade); raw payload bytes are read as this one.
+   */
+  readonly algorithm?: SealAlgorithm;
+  /**
+   * The recipient's public half, if already derived — it also states the
+   * algorithm, by its length. Trusted, not verified: a wrong one is a tag failure.
+   */
+  readonly recipientPublicKey?: PublicKey;
+  /** The X-Wing KEM. Default `webCryptoHybridKem`. */
+  readonly kem?: HybridKem;
 }
 
 /**
  * Open an envelope with K1's private half.
  *
  * `protocol/vault-operations` spells this `open(envelope, k1Private, aad)`, and
- * that is the whole contract. The fourth parameter is an optional accelerator,
- * not part of it: `rotateGroup` opens every field in a group under one private
- * half, and deriving that half's public half once instead of once per field
- * turns N base-point multiplications into one. It is the only caller that has
- * the public half to hand, and the only one for which it matters.
+ * that is the whole contract. The fourth parameter is optional: the recipient's
+ * public half (as before), or `OpenOptions`. The public half is an accelerator —
+ * `rotateGroup` opens every field in a group under one private half, and
+ * deriving its public half once instead of once per field turns N
+ * derivations into one.
+ *
+ * **Which algorithm.** A string envelope's tag decides. If the caller states an
+ * algorithm too — as `algorithm`, or through the length of the public half —
+ * and the tag disagrees, the envelope is refused rather than opened as the
+ * weaker one. Raw payload bytes carry no tag, so they are read as `algorithm`,
+ * else as the public half's, else as X25519 (what a bundle stored before X-Wing).
  *
  * A public half that does not match the private one produces a
  * `VaultDecryptionError` rather than a distinct complaint — the salt is simply
@@ -367,10 +520,13 @@ export async function seal(
  * @param recipientPrivateKey K1's private half, 32 raw bytes.
  * @param aad the same binding the writer used — build it with
  *   `fieldAssociatedData` or `bucketAssociatedData`.
- * @param recipientPublicKey K1's public half, if the caller already derived it.
+ * @param recipientPublicKeyOrOptions K1's public half, or `OpenOptions`.
  * @throws {EnvelopeFormatError} if the envelope is not `<alg>:<base64>` over a
- *   payload of at least the 60-byte overhead.
- * @throws {VaultError} if either half is not 32 raw bytes.
+ *   payload of at least its algorithm's overhead, if its tag is not the
+ *   algorithm the caller stated, or if the options contradict each other.
+ * @throws {VaultError} if a half is the wrong size.
+ * @throws {HybridKemUnavailableError} for X-Wing on a runtime without it and no
+ *   `kem` — never reported as a decryption failure.
  * @throws {VaultDecryptionError} on any authentication failure — wrong key,
  *   wrong group, wrong AAD and corruption are deliberately indistinguishable.
  */
@@ -378,15 +534,54 @@ export async function open(
   envelope: SealedEnvelope | string | Uint8Array,
   recipientPrivateKey: PrivateKey,
   aad: AssociatedData,
-  recipientPublicKey?: PublicKey,
+  recipientPublicKeyOrOptions?: PublicKey | OpenOptions,
 ): Promise<Uint8Array> {
-  const parts =
-    envelope instanceof Uint8Array ? parseEnvelopeBytes(envelope) : parseEnvelope(envelope);
-  const recipientPrivate = await importPrivateKey(recipientPrivateKey);
-  const recipientPublic =
+  const options: OpenOptions =
+    recipientPublicKeyOrOptions instanceof Uint8Array
+      ? { recipientPublicKey: recipientPublicKeyOrOptions }
+      : (recipientPublicKeyOrOptions ?? {});
+  const { recipientPublicKey } = options;
+  const keyAlgorithm =
     recipientPublicKey === undefined
-      ? await publicKeyOf(recipientPrivate)
-      : assertX25519KeyLength(recipientPublicKey, "an X25519 public key");
+      ? undefined
+      : publicKeyAlgorithm(recipientPublicKey, "a public key");
+  if (
+    options.algorithm !== undefined &&
+    keyAlgorithm !== undefined &&
+    options.algorithm !== keyAlgorithm
+  ) {
+    throw new EnvelopeFormatError(
+      `the stated algorithm ${options.algorithm} contradicts a ${keyAlgorithm} public key`,
+    );
+  }
+  const stated = options.algorithm ?? keyAlgorithm;
+
+  let parts: EnvelopeParts;
+  if (envelope instanceof Uint8Array) {
+    parts = parseEnvelopeBytes(envelope, stated ?? SEAL_ALGORITHM);
+  } else {
+    parts = parseEnvelope(envelope);
+    if (stated !== undefined && parts.algorithm !== stated) {
+      // The downgrade refusal: an attacker who can swap a stored envelope for a
+      // weaker one must not get it opened just because the key still fits.
+      throw new EnvelopeFormatError(
+        `the envelope is ${parts.algorithm} but the recipient is ${stated}; refusing to open it`,
+      );
+    }
+  }
+  return parts.algorithm === SEAL_ALGORITHM
+    ? openX25519(parts, recipientPrivateKey, aad, recipientPublicKey)
+    : openHybrid(parts, recipientPrivateKey, aad, recipientPublicKey, options.kem);
+}
+
+async function openX25519(
+  parts: EnvelopeParts,
+  recipientPrivateKey: PrivateKey,
+  aad: AssociatedData,
+  recipientPublicKey: PublicKey | undefined,
+): Promise<Uint8Array> {
+  const recipientPrivate = await importPrivateKey(recipientPrivateKey);
+  const recipientPublic = recipientPublicKey ?? (await publicKeyOf(recipientPrivate));
   try {
     // The ephemeral half comes from the envelope — i.e. from an attacker, on the
     // relay's refusal path. A low-order or otherwise invalid point makes the
@@ -396,31 +591,73 @@ export async function open(
     // status-distinguishable outcome the relay must never expose. The recipient's
     // own key is imported above and stays outside — a malformed private half is a
     // caller bug and must surface loudly as a `VaultError`, not be masked here.
-    const ephemeralPublic = await importPublicKey(parts.ephemeralPublicKey);
+    const ephemeralPublic = await importPublicKey(parts.encapsulation);
     const contentKey = await deriveContentKey(
-      recipientPrivate,
-      ephemeralPublic,
-      parts.ephemeralPublicKey,
+      await x25519SharedSecret(recipientPrivate, ephemeralPublic),
+      parts.encapsulation,
       recipientPublic,
+      HKDF_INFO_ENVELOPE,
     );
-    return new Uint8Array(
-      await globalThis.crypto.subtle.decrypt(
-        {
-          name: "AES-GCM",
-          iv: asBufferSource(parts.nonce),
-          additionalData: asBufferSource(aad),
-          tagLength: TAG_BITS,
-        },
-        contentKey,
-        asBufferSource(parts.ciphertextAndTag),
-      ),
-    );
+    return await decryptParts(contentKey, parts, aad);
   } catch {
     // One error for wrong key, wrong group, wrong AAD, a bad ephemeral point and
     // flipped bits. The cause is deliberately dropped: a caller able to tell them
     // apart could build the enumeration oracle the relay must not offer.
     throw new VaultDecryptionError();
   }
+}
+
+async function openHybrid(
+  parts: EnvelopeParts,
+  recipientPrivateKey: PrivateKey,
+  aad: AssociatedData,
+  recipientPublicKey: PublicKey | undefined,
+  kem: HybridKem = webCryptoHybridKem,
+): Promise<Uint8Array> {
+  // The caller's own seed, outside every catch: a wrong-sized one, or a runtime
+  // that cannot do X-Wing at all, is loud and never a decryption failure.
+  const recipientPublic = recipientPublicKey ?? (await kemPublicKey(kem, recipientPrivateKey));
+  let sharedSecret: Uint8Array;
+  try {
+    sharedSecret = await kemDecapsulate(kem, recipientPrivateKey, parts.encapsulation);
+  } catch (error) {
+    // The ciphertext is the attacker's. ML-KEM rejects implicitly, but the
+    // X25519 half throws on a low-order point, so whatever the port throws on
+    // its bytes is a decryption failure. A `VaultError` is not about the bytes:
+    // the runtime has no X-Wing, or the port broke its contract. Those stay loud.
+    if (error instanceof VaultError) throw error;
+    throw new VaultDecryptionError();
+  }
+  try {
+    const contentKey = await deriveContentKey(
+      asBufferSource(sharedSecret),
+      parts.encapsulation,
+      recipientPublic,
+      HKDF_INFO_HYBRID_ENVELOPE,
+    );
+    return await decryptParts(contentKey, parts, aad);
+  } catch {
+    throw new VaultDecryptionError();
+  }
+}
+
+async function decryptParts(
+  contentKey: CryptoKey,
+  parts: EnvelopeParts,
+  aad: AssociatedData,
+): Promise<Uint8Array> {
+  return new Uint8Array(
+    await globalThis.crypto.subtle.decrypt(
+      {
+        name: "AES-GCM",
+        iv: asBufferSource(parts.nonce),
+        additionalData: asBufferSource(aad),
+        tagLength: TAG_BITS,
+      },
+      contentKey,
+      asBufferSource(parts.ciphertextAndTag),
+    ),
+  );
 }
 
 /**
@@ -432,8 +669,8 @@ export async function open(
  * throw — a stray `RangeError` reaching a shard is an unhandled rejection, not
  * a refusal.
  *
- * @throws {EnvelopeFormatError} on a wrong algorithm, bad base64, or a payload
- *   shorter than the 60-byte overhead.
+ * @throws {EnvelopeFormatError} on an unknown algorithm, bad base64, or a
+ *   payload shorter than its algorithm's overhead.
  */
 export function parseEnvelope(envelope: SealedEnvelope | string): EnvelopeParts {
   const separator = envelope.indexOf(":");
@@ -441,7 +678,8 @@ export function parseEnvelope(envelope: SealedEnvelope | string): EnvelopeParts 
     throw new EnvelopeFormatError('envelope is not in "<alg>:<base64>" form');
   }
   const algorithm = envelope.slice(0, separator);
-  if (algorithm !== SEAL_ALGORITHM) {
+  const known = SEAL_ALGORITHMS.find((candidate) => candidate === algorithm);
+  if (known === undefined) {
     throw new EnvelopeFormatError(
       `unsupported envelope algorithm "${algorithm.slice(0, ALGORITHM_QUOTE_LIMIT)}"`,
     );
@@ -458,36 +696,82 @@ export function parseEnvelope(envelope: SealedEnvelope | string): EnvelopeParts 
     // decoder rejected — which is how the `RangeError` escaped in the first place.
     throw new EnvelopeFormatError("envelope payload is not standard base64");
   }
-  return parseEnvelopeBytes(payload);
+  return parseEnvelopeBytes(payload, known);
 }
 
-/** Split raw payload bytes — the form a bundle stores — into the same parts. */
-export function parseEnvelopeBytes(payload: Uint8Array): EnvelopeParts {
-  assertEnvelopeLength(payload);
-  const nonceStart = EPHEMERAL_PUBLIC_KEY_BYTES;
+/**
+ * Split raw payload bytes — the form a bundle stores — into the same parts.
+ * The bytes carry no tag, so the algorithm is the caller's to say: the
+ * group's, which a bundle records.
+ */
+export function parseEnvelopeBytes(
+  payload: Uint8Array,
+  algorithm: SealAlgorithm = SEAL_ALGORITHM,
+): EnvelopeParts {
+  assertEnvelopeLength(payload, algorithm);
+  const nonceStart = encapsulationBytes(algorithm);
   const bodyStart = nonceStart + NONCE_BYTES;
+  const encapsulation = payload.subarray(0, nonceStart);
   return {
-    algorithm: SEAL_ALGORITHM,
-    ephemeralPublicKey: payload.subarray(0, nonceStart),
+    algorithm,
+    encapsulation,
+    ephemeralPublicKey: encapsulation,
     nonce: payload.subarray(nonceStart, bodyStart),
     ciphertextAndTag: payload.subarray(bodyStart),
   };
 }
 
 /** Render raw payload bytes as the `<alg>:<base64>` display form. */
-export function formatEnvelope(payload: Uint8Array): SealedEnvelope {
-  assertEnvelopeLength(payload);
-  return `${SEAL_ALGORITHM}:${base64Encode(payload)}`;
+export function formatEnvelope(
+  payload: Uint8Array,
+  algorithm: SealAlgorithm = SEAL_ALGORITHM,
+): SealedEnvelope {
+  assertEnvelopeLength(payload, algorithm);
+  return `${algorithm}:${base64Encode(payload)}`;
 }
 
 /**
- * A payload below the overhead cannot even hold an ephemeral key, a nonce and a
- * tag, so it is a format error rather than a decryption failure.
+ * How many bytes larger than its plaintext an envelope of this algorithm is:
+ * 60 for X25519, 1148 for X-Wing. Constant at every size, for both.
+ *
+ * @throws {EnvelopeFormatError} for an algorithm this library does not speak.
  */
-function assertEnvelopeLength(payload: Uint8Array): void {
-  if (payload.length < ENVELOPE_OVERHEAD_BYTES) {
+export function envelopeOverhead(algorithm: SealAlgorithm): number {
+  return encapsulationBytes(algorithm) + NONCE_BYTES + TAG_BYTES;
+}
+
+/**
+ * Whether a value is one whole, well-formed envelope of any algorithm this
+ * library opens. Says nothing about whether it would open.
+ */
+export function isSealedEnvelope(value: unknown): value is SealedEnvelope {
+  if (typeof value !== "string") return false;
+  try {
+    parseEnvelope(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether text holds an envelope prefix of any known algorithm, anywhere —
+ * for leak guards on logs and responses, which should not hard-code one tag
+ * and miss the other.
+ */
+export function containsSealedEnvelope(text: string): boolean {
+  return SEAL_ALGORITHMS.some((algorithm) => text.includes(`${algorithm}:`));
+}
+
+/**
+ * A payload below the overhead cannot even hold its encapsulation, a nonce and
+ * a tag, so it is a format error rather than a decryption failure.
+ */
+function assertEnvelopeLength(payload: Uint8Array, algorithm: SealAlgorithm): void {
+  const overhead = envelopeOverhead(algorithm);
+  if (payload.length < overhead) {
     throw new EnvelopeFormatError(
-      `envelope payload is ${payload.length} bytes, below the ${ENVELOPE_OVERHEAD_BYTES}-byte overhead`,
+      `envelope payload is ${payload.length} bytes, below the ${overhead}-byte overhead`,
     );
   }
 }

@@ -35,10 +35,23 @@ declare const publicKeyBrand: unique symbol;
 declare const privateKeyBrand: unique symbol;
 declare const apiKeyBytesBrand: unique symbol;
 
-/** X25519 public half, 32 raw bytes. Public — sealing needs only this. */
+/**
+ * A group's public half: a 32-byte X25519 point, or a 1216-byte X-Wing
+ * encapsulation key. The length names the algorithm (`sealAlgorithmOf`).
+ * Public — sealing needs only this.
+ */
 export type PublicKey = Uint8Array & { readonly [publicKeyBrand]: "x25519-public" };
 
-/** X25519 private scalar, 32 raw bytes. Opens a group; never stored unwrapped. */
+/**
+ * A group's private half, 32 raw bytes: an X25519 scalar, or an X-Wing seed.
+ * Opens a group; never stored unwrapped.
+ *
+ * The two are the same type because a bucket entry wraps 32 bytes either way,
+ * so which one it is follows from the group's public half. **Never reuse one as
+ * the other**: an X25519 scalar (or an existing 24-word phrase) turned into an
+ * X-Wing seed is revealed by whoever breaks the X25519 public half it already
+ * has, and the hybrid buys nothing.
+ */
 export type PrivateKey = Uint8Array & { readonly [privateKeyBrand]: "x25519-private" };
 
 /**
@@ -51,25 +64,41 @@ export type ApiKeyBytes = Uint8Array & { readonly [apiKeyBytesBrand]: "api-key" 
 
 /** An X25519 point. */
 export const X25519_PUBLIC_KEY_BYTES = 32;
-/** An X25519 scalar. */
+/** An X25519 scalar, and equally an X-Wing seed. */
 export const X25519_PRIVATE_KEY_BYTES = 32;
+/** An X-Wing encapsulation key: ML-KEM-768's 1184 bytes, then X25519's 32. */
+export const XWING_PUBLIC_KEY_BYTES = 1216;
 /** `adr/0012-tenant-held-keys`: the key is 32 random bytes, and it is a KEK. */
 export const API_KEY_MATERIAL_BYTES = 32;
 
 /**
- * Assert bytes are a group's public half.
+ * Assert bytes are a group's public half: 32 bytes (X25519) or 1216 (X-Wing).
  *
- * @throws {RangeError} if the length is wrong. A wrong-sized key is a
+ * @throws {RangeError} if the length is neither. A wrong-sized key is a
  *   programming error, and it has to be loud here: carried further it becomes
  *   an envelope that fails to open, weeks later, with the plaintext long gone.
  */
 export function asPublicKey(bytes: Uint8Array): PublicKey {
-  if (bytes.length !== X25519_PUBLIC_KEY_BYTES) {
-    throw new RangeError(
-      `an X25519 public half is ${X25519_PUBLIC_KEY_BYTES} bytes, got ${bytes.length}`,
-    );
-  }
+  publicKeyAlgorithm(bytes.length);
   return bytes as PublicKey;
+}
+
+/**
+ * The algorithm a public half seals with, read off its length.
+ *
+ * @throws {RangeError} for a length that is neither, which only an unbranded
+ *   half from a JavaScript caller can have.
+ */
+export function sealAlgorithmOf(publicKey: PublicKey): SealAlgorithm {
+  return publicKeyAlgorithm(publicKey.length);
+}
+
+function publicKeyAlgorithm(length: number): SealAlgorithm {
+  if (length === X25519_PUBLIC_KEY_BYTES) return SEAL_ALGORITHM;
+  if (length === XWING_PUBLIC_KEY_BYTES) return HYBRID_SEAL_ALGORITHM;
+  throw new RangeError(
+    `a public half is ${X25519_PUBLIC_KEY_BYTES} (X25519) or ${XWING_PUBLIC_KEY_BYTES} (X-Wing) bytes, got ${length}`,
+  );
 }
 
 /**
@@ -167,16 +196,16 @@ export function requireApiKey(parsed: ParsedApiKey): ApiKeyMaterial {
 // ---------------------------------------------------------------------------
 
 /**
- * An X25519 keypair. The private half is returned once and never stored
- * unwrapped.
+ * A group keypair, X25519 or X-Wing. The private half is 32 bytes either way,
+ * is returned once and is never stored unwrapped.
  *
  * The two halves are different types, so `seal(value, pair.privateKey, aad)`
  * does not compile.
  */
 export interface GroupKeyPair {
-  /** 32 bytes, raw. Public — sealing needs only this. */
+  /** 32 bytes (X25519) or 1216 (X-Wing), raw. Public — sealing needs only this. */
   readonly publicKey: PublicKey;
-  /** 32 bytes, raw. */
+  /** 32 bytes, raw: a scalar or a seed. */
   readonly privateKey: PrivateKey;
 }
 
@@ -204,7 +233,7 @@ export interface BucketEntry {
  */
 export interface KeyGroup {
   readonly groupId: string;
-  /** K1 public half, 32 raw bytes. */
+  /** K1 public half, raw: 32 bytes (X25519) or 1216 (X-Wing). */
   readonly publicKey: PublicKey;
   /** The group's own rotation counter, distinct from the bundle's generation. */
   readonly generation: number;
@@ -219,20 +248,30 @@ export interface KeyGroup {
 // Envelopes
 // ---------------------------------------------------------------------------
 
-/** The only algorithm this library speaks. */
+/** The default algorithm, and the only one before X-Wing: X25519 alone. */
 export const SEAL_ALGORITHM = "x25519-hkdf-aesgcm";
-export type SealAlgorithm = typeof SEAL_ALGORITHM;
+/**
+ * The opt-in hybrid: X-Wing (X25519 + ML-KEM-768, draft-connolly-cfrg-xwing-kem),
+ * one encapsulation per envelope. Safe while either half holds.
+ */
+export const HYBRID_SEAL_ALGORITHM = "xwing-hkdf-aesgcm";
+/** Every algorithm a reader opens. */
+export const SEAL_ALGORITHMS = [SEAL_ALGORITHM, HYBRID_SEAL_ALGORITHM] as const;
+export type SealAlgorithm = (typeof SEAL_ALGORITHMS)[number];
 
 /**
  * The stored form of every sensitive value: `<alg>:<base64>` where the payload
- * is `eph_pub(32) || nonce(12) || ciphertext || tag(16)`.
+ * is `encapsulation || nonce(12) || ciphertext || tag(16)` — the encapsulation
+ * being X25519's 32-byte ephemeral point or X-Wing's 1120-byte ciphertext.
  */
 export type SealedEnvelope = `${SealAlgorithm}:${string}`;
 
-/** A parsed envelope. All three members are views over one decoded payload. */
+/** A parsed envelope. Every byte member is a view over one decoded payload. */
 export interface EnvelopeParts {
   readonly algorithm: SealAlgorithm;
-  /** 32 bytes. */
+  /** 32 bytes (X25519's ephemeral point) or 1120 (X-Wing's ciphertext). */
+  readonly encapsulation: Uint8Array;
+  /** @deprecated the same view as `encapsulation`, under its X25519-only name. */
   readonly ephemeralPublicKey: Uint8Array;
   /** 12 bytes. */
   readonly nonce: Uint8Array;
@@ -589,6 +628,25 @@ export class VaultDecryptionError extends VaultError {
   constructor(message = "decryption failed") {
     super(message);
     this.name = "VaultDecryptionError";
+  }
+}
+
+/**
+ * This runtime's Web Crypto has no X-Wing (`MLKEM768-X25519`), so a hybrid
+ * envelope can be neither sealed nor opened with the default KEM. Never a
+ * decryption failure: the envelope may be perfectly good.
+ *
+ * Pass a `kem` (a `HybridKem`) instead. Cloudflare Workers need the
+ * `webcrypto_modern_algorithms` compatibility flag.
+ */
+export class HybridKemUnavailableError extends VaultError {
+  constructor(options?: ErrorOptions) {
+    super(
+      "this runtime's Web Crypto has no MLKEM768-X25519 (X-Wing); pass a HybridKem as `kem` " +
+        "(on Cloudflare Workers, enable the webcrypto_modern_algorithms compatibility flag)",
+      options,
+    );
+    this.name = "HybridKemUnavailableError";
   }
 }
 
