@@ -26,6 +26,7 @@ import { parseApiKey } from "../api-key.js";
 import { readBundle } from "../bundle/reader.js";
 import { writeBundleWithChecksum } from "../bundle/writer.js";
 import { utf8Decode, utf8Encode } from "../encoding.js";
+import type { HybridKem } from "../hybrid-kem.js";
 import {
   type BundleDump,
   bundleFromJSON,
@@ -46,6 +47,8 @@ export interface CliIO {
   readonly interactive: boolean;
   /** Prompt, and resolve with what the operator typed. Only called when interactive. */
   prompt: (question: string) => Promise<string>;
+  /** The X-Wing KEM for `--open`. Default: the runtime's Web Crypto. */
+  readonly kem?: HybridKem;
 }
 
 /** The phrase an operator must type before plaintext is printed. */
@@ -122,7 +125,12 @@ async function inspectCommand(argv: readonly string[], io: CliIO): Promise<numbe
   if (flags.has("open")) {
     const gate = await authoriseReveal(flags, io);
     if (gate.code !== 0) return gate.code;
-    const result = await revealDump(dump, gate.apiKey, gate.tenantId);
+    const result = await revealDump(
+      dump,
+      gate.apiKey,
+      gate.tenantId,
+      io.kem === undefined ? {} : { kem: io.kem },
+    );
     if (result.groupsOpened === 0) {
       io.err("that API key opens no group in this bundle; nothing was decrypted");
       for (const problem of result.problems) io.err(`  ${problem}`);

@@ -8,12 +8,15 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { generateApiKey } from "../api-key.js";
+import { generateApiKey, parseApiKey } from "../api-key.js";
 import { readBundle } from "../bundle/reader.js";
 import { writeBundleWithChecksum } from "../bundle/writer.js";
 import { utf8Decode, utf8Encode } from "../encoding.js";
+import { nativeXWingAvailable, nobleHybridKem } from "../hybrid-kem.fixture.js";
+import type { HybridKem } from "../hybrid-kem.js";
 import { type BundleDump, inspectBundle, revealKey } from "../inspect.js";
 import { connectionId, flipByte, makeFixture, TENANT } from "../lifecycle.fixture.js";
+import { HybridKemUnavailableError, type SealedEnvelope } from "../types.js";
 import { revealDump } from "./reveal.js";
 import { type CliIO, PLAINTEXT_ENV_VAR, REVEAL_PHRASE, runCli, USAGE } from "./run.js";
 
@@ -31,6 +34,7 @@ function harness(
     interactive?: boolean;
     answer?: string;
     env?: Record<string, string | undefined>;
+    kem?: HybridKem;
   } = {},
 ): Harness {
   const stdout: string[] = [];
@@ -55,6 +59,7 @@ function harness(
       prompts.push(question);
       return options.answer ?? "";
     },
+    ...(options.kem === undefined ? {} : { kem: options.kem }),
   };
   return { io, stdout, stderr, written, prompts };
 }
@@ -546,5 +551,113 @@ describe("argument parsing", () => {
       ),
     );
     expect(rebuilt).toEqual(bytes);
+  });
+});
+
+describe("a version 2 bundle with an X-Wing group", () => {
+  async function hybrid() {
+    const fixture = await makeFixture(TENANT, { hybrid: true });
+    const key = fixture.groups[0]?.keys.find((k) => k.environment === "test");
+    if (key === undefined) throw new Error("fixture has no test key");
+    return { ...fixture, display: key.display };
+  }
+
+  const reveal = (bytes: Uint8Array, display: string, kem?: HybridKem) => {
+    const h = harness(
+      { "b.bin": bytes },
+      { interactive: true, answer: REVEAL_PHRASE, ...(kem === undefined ? {} : { kem }) },
+    );
+    return {
+      h,
+      code: runCli(["inspect", "b.bin", "--open", "--api-key", display, "--tenant", TENANT], h.io),
+    };
+  };
+
+  it("inspects, verifies and states it like any other", async () => {
+    const { bytes } = await hybrid();
+    const inspect = harness({ "b.bin": bytes });
+    expect(await runCli(["inspect", "b.bin"], inspect.io)).toBe(0);
+    const dump = JSON.parse(out(inspect)) as BundleDump;
+    expect(dump.header.version).toBe(2);
+    expect(dump.groups[0]?.algorithm).toBe("xwing-hkdf-aesgcm");
+
+    const verify = harness({ "b.bin": bytes });
+    expect(await runCli(["verify", "b.bin"], verify.io)).toBe(0);
+    const stat = harness({ "b.bin": bytes });
+    expect(await runCli(["stat", "b.bin"], stat.io)).toBe(0);
+  });
+
+  it("builds a dump back into the exact bytes", async () => {
+    const { bytes } = await hybrid();
+    const inspect = harness({ "b.bin": bytes });
+    await runCli(["inspect", "b.bin", "--compact"], inspect.io);
+    const build = harness({ "d.json": out(inspect) });
+    expect(await runCli(["build", "d.json", "--out", "r.bin"], build.io)).toBe(0);
+    expect(build.written.get("r.bin")).toEqual(bytes);
+  });
+
+  it("reveals X-Wing fields through the KEM it is given", async () => {
+    const { bytes, display } = await hybrid();
+    const { h, code } = reveal(bytes, display, nobleHybridKem);
+    expect(await code).toBe(0);
+    const dump = JSON.parse(out(h)) as BundleDump;
+    const password = dump.connections[0]?.sealed["password"];
+    if (password === undefined || !("revealed" in password)) throw new Error("not revealed");
+    expect(password.value).toBe("sk_test_51H");
+    expect(password.envelope).toMatch(/^xwing-hkdf-aesgcm:/);
+  });
+
+  it("says plainly when the runtime has no X-Wing, and still prints the dump", async () => {
+    const unavailable: HybridKem = {
+      derivePublicKey: () => Promise.reject(new HybridKemUnavailableError()),
+      encapsulate: () => Promise.reject(new HybridKemUnavailableError()),
+      decapsulate: () => Promise.reject(new HybridKemUnavailableError()),
+    };
+    const { bytes, display } = await hybrid();
+    const { h, code } = reveal(bytes, display, unavailable);
+    expect(await code).toBe(0);
+    expect(err(h)).toContain(
+      "this runtime cannot open X-Wing: its Web Crypto has no MLKEM768-X25519",
+    );
+    expect(err(h)).not.toContain("did not open");
+    const dump = JSON.parse(out(h)) as BundleDump;
+    expect("revealed" in (dump.connections[0]?.sealed["password"] ?? {})).toBe(false);
+  });
+
+  it("uses the runtime's own X-Wing by default, or says it has none", async () => {
+    const { bytes, display } = await hybrid();
+    const { h, code } = reveal(bytes, display);
+    expect(await code).toBe(0);
+    const dump = JSON.parse(out(h)) as BundleDump;
+    const revealed = "revealed" in (dump.connections[0]?.sealed["password"] ?? {});
+    expect(revealed).toBe(await nativeXWingAvailable());
+    if (!revealed) expect(err(h)).toContain("this runtime cannot open X-Wing");
+  });
+
+  it("refuses a dump whose envelope tag is not its group's algorithm", async () => {
+    // A hand-edited dump relabelling an X-Wing field as X25519: the group's
+    // public half states the algorithm, so it is refused, not opened weaker.
+    const { bytes, display } = await hybrid();
+    const dump = inspectBundle(readBundle(bytes));
+    const first = dump.connections[0];
+    const password = first?.sealed["password"];
+    if (first === undefined || password === undefined || password.state !== "sealed") {
+      throw new Error("no sealed password");
+    }
+    const relabelled = password.envelope.replace(/^xwing-/, "x25519-") as SealedEnvelope;
+    const edited: BundleDump = {
+      ...dump,
+      connections: [
+        { ...first, sealed: { ...first.sealed, password: { ...password, envelope: relabelled } } },
+        ...dump.connections.slice(1),
+      ],
+    };
+    const parsed = parseApiKey(display);
+    if (!parsed.ok) throw new Error("the fixture key must parse");
+
+    const result = await revealDump(edited, parsed.bytes, TENANT, { kem: nobleHybridKem });
+    expect(result.problems.join("\n")).toMatch(/password: did not open \(EnvelopeFormatError/);
+    expect(result.revealed.has(revealKey(first.connectionId, "password"))).toBe(false);
+    expect(result.revealed.has(revealKey(first.connectionId, "username"))).toBe(true);
   });
 });
