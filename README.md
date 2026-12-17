@@ -64,6 +64,13 @@ metaframework catalog under `solutions/socket0`:
 When the code and the catalog disagree, the catalog is right and the code is a defect.
 Change the catalog first.
 
+**The catalog does not yet describe the X-Wing envelope or bundle version 2.** Both are
+implemented here ahead of it, as an opt-in; the ADR that adds them is tracked in
+[socketzero/solution#72](https://github.com/socketzero/solution/issues/72). **Nothing should
+write the hybrid format in production before that ADR is accepted**: a stored envelope or
+bundle is read for years, and this is the one format that cannot be quietly changed after the
+fact. Until then the X25519 envelope and bundle version 1 are the format.
+
 ## The surface
 
 `protocol/vault-operations` names **ten** operations, and `transport.yaml` lists the same
@@ -71,18 +78,20 @@ ten and nothing else. They are exported from `src/index.ts` under exactly those 
 
 | Operation | Needs a secret |
 |---|---|
-| `generateGroup()` | no |
-| `seal(value, groupPublicKey, aad)` | **no** |
-| `open(envelope, k1Private, aad)` | yes — K1 private |
+| `generateGroup(options?)` | no |
+| `seal(value, groupPublicKey, aad, options?)` | **no** |
+| `open(envelope, k1Private, aad, publicKeyOrOptions?)` | yes — K1 private |
 | `wrap(k1Private, apiKey, tenantId, groupId)` | yes — an API key |
 | `unwrap(entry, apiKey, tenantId, groupId)` | yes — an API key |
 | `deriveKeyId(apiKey, tenantId)` | yes — an API key |
 | `parseKey(display)` | no |
-| `rotateGroup(oldPriv, fields, apiKeys, tenantId, groupId, recoveryPub?)` | yes — an API key |
+| `rotateGroup(oldPriv, fields, apiKeys, tenantId, groupId, recoveryPub?, options?)` | yes — an API key |
 | `writeBundle(input)` | no |
 | `readBundle(buffer)` | no |
 
-**That table is the contract.** The package exports more than it — encoders, parsers,
+**That table is the contract**, and every added parameter is optional and defaults to
+X25519: a caller written against the three-argument forms behaves exactly as before. The
+package exports more than it — encoders, parsers,
 layout constants, branded-type constructors, the error taxonomy — and everything past the
 `IMPLEMENTATION` divider in `src/index.ts` is exactly that: reachable by a consumer, not
 contract. It may change without the protocol version changing, and no other component may
@@ -108,10 +117,12 @@ key is not a key in the bucket and never satisfies `buildBucket`'s minimum.
 
 These are not preferences. Each of them fails silently if broken.
 
-**The envelope is `x25519-hkdf-aesgcm`.** Payload is
+**There are two envelopes, and the default is `x25519-hkdf-aesgcm`.** Payload is
 `eph_pub(32) || nonce(12) || ciphertext || tag(16)`, serialised as `"<alg>:<base64>"`.
 The content key is `HKDF-SHA256(ikm=X25519(eph.priv, group_pub), salt=eph.pub || group_pub,
-info="socket0/v1", 32)`.
+info="socket0/v1", 32)`. The other, `xwing-hkdf-aesgcm`, is opt-in and described
+[below](#post-quantum-x-wing-opt-in). The tag in front of the payload names the algorithm; a
+reader never guesses it from the length.
 
 **Sealing needs no secret.** `seal()` takes a public key. There is no code path in this
 package that seals with a private half, and a reviewer confirms that property by reading
@@ -167,9 +178,11 @@ above `2^256 - 1` rather than truncating it. The display regex cannot express th
 from a password, chosen or influenced by a user, shortened, or regenerated from anything
 reproducible, so no public renderer takes caller-supplied bytes.
 
-**A public half, a private half and an API key are distinct types.** All three are 32 raw
-bytes, so untyped they are mutually substitutable and `seal(value, pair.privateKey, aad)`
-type-checks, runs, and produces an envelope whose recipient is a public half nobody holds.
+**A public half, a private half and an API key are distinct types.** A private half and an
+API key are 32 raw bytes, and an X25519 public half is too, so untyped they are mutually
+substitutable and `seal(value, pair.privateKey, aad)` type-checks, runs, and produces an
+envelope whose recipient is a public half nobody holds. (An X-Wing public half is 1216 bytes,
+and its length is what names its algorithm.)
 `PublicKey`, `PrivateKey` and `ApiKeyBytes` are branded with `unique symbol` keys and are
 reachable only through `asPublicKey`, `asPrivateKey` and `asApiKeyBytes`.
 
@@ -192,13 +205,15 @@ plaintext with no cryptography executed at all. Sealing at load is what keeps a 
 bundle able to misroute a call but not to produce a credential.
 
 **The write-back cache is the transport format.** Opened plaintext is written into the slot
-its own ciphertext occupied — an envelope is always exactly 60 bytes larger than its
-plaintext, unconditionally, so it always fits. Write the bytes, then `plain_len`, then set
+its own ciphertext occupied — an envelope is always larger than its plaintext, by exactly 60
+bytes for X25519 and 1148 for X-Wing, unconditionally, so it always fits. Write the bytes, then `plain_len`, then set
 `state` to 1, synchronously, **publishing the flag last**. Write into the buffer you started
 from, not the one that is active when the async unwrap finishes.
 
 **Web Crypto only.** `globalThis.crypto.subtle`. No `node:crypto`, no wasm, no third-party
-crypto library.
+crypto library. X-Wing is the native `MLKEM768-X25519` algorithm where the runtime has one,
+and a `HybridKem` the caller passes where it has not; this package ships no implementation of
+it and never falls back to X25519 when it is missing.
 
 ## No dependencies
 
@@ -209,7 +224,9 @@ anywhere in the tree is a credential exfiltration, not a broken build. There is 
 the tree.
 
 The crypto is Web Crypto (`globalThis.crypto.subtle`): no `node:crypto`, no wasm, no
-third-party crypto library. That is also why the same build runs at the edge, in Node and
+third-party crypto library. `@noble/post-quantum` is pinned as a **dev** dependency, as an
+independent X-Wing implementation for the tests; no shipped file imports it and CI asserts
+the tarball neither names it nor declares a runtime dependency. That is also why the same build runs at the edge, in Node and
 in a browser tab — the playground is the same `dist/` this package publishes.
 
 `sideEffects` is `false` and the package is ESM only, so a bundler drops what a caller does
@@ -225,16 +242,96 @@ declarations lost their JSDoc fails the build.
 | | packed | unpacked | imported graph | browser bundle |
 |---|---:|---:|---:|---:|
 | what it is | download | on disk | what `import` reads | minified + gzip |
-| size | ~53 kB | ~200 kB | 9 modules | ~15 kB |
+| size | ~80 kB | ~296 kB | 15 modules | ~23 kB |
 
 The CLI's `dist/cli/*.js` is in that on-disk figure and is never in the import graph — the
 `exports` map publishes `"."` and nothing else, so `bin/s0bundle.js` is the only thing that
 reaches it.
 
+## Post-quantum: X-Wing (opt-in)
+
+A second envelope, `xwing-hkdf-aesgcm`, protects against a future quantum computer reading
+what is stored today. **The default is still X25519, and no existing call changes.** X-Wing
+([draft-connolly-cfrg-xwing-kem](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/))
+is X25519 and ML-KEM-768 combined, so it stays secure if either one holds.
+
+    public    = 1216 raw bytes      private = 32-byte seed
+    kem_ct    = 1120 bytes          shared secret = 32 bytes
+    key       = HKDF-SHA256(ikm=ss, salt=kem_ct || group_pub, info="socket0/v2", 32)
+    envelope  = "xwing-hkdf-aesgcm:" + b64(kem_ct || nonce(12) || ciphertext || tag(16))
+
+The AAD is unchanged, as are bucket entries (60 bytes), key ids, API keys and `decoyUnwrap`.
+One encapsulation is made per field, so an envelope is **1148 bytes** larger than its
+plaintext (`HYBRID_ENVELOPE_OVERHEAD_BYTES`; `ENVELOPE_OVERHEAD_BYTES` stays 60).
+
+**Opting in.** The recipient's public key names the algorithm, so `seal` needs no flag:
+
+```ts
+const pair = await generateGroup({ algorithm: HYBRID_SEAL_ALGORITHM }); // 1216-byte public half
+const envelope = await seal(value, pair.publicKey, aad);                // xwing-hkdf-aesgcm
+await open(envelope, pair.privateKey, aad);                             // the tag decides
+```
+
+`open` takes the algorithm the caller *expects*, as `{ algorithm }` or through a recipient
+public half, and refuses a tag that differs with `EnvelopeFormatError`. That is the downgrade
+refusal: a relay that knows its group is X-Wing (`group.algorithm()`) cannot be handed an
+X25519 envelope. Bytes with no tag are read as X25519 unless told otherwise. `bootstrapKeyGroup`,
+`removeKey`, `sealRecovery` and `rotateGroup` take the same optional `algorithm` and `kem`.
+
+**The KEM port.** `HybridKem` is `derivePublicKey(seed)`, `encapsulate(publicKey)` and
+`decapsulate(seed, ciphertext)`. It is always an argument (`{ kem }`), never a global or a
+setter. The default, `webCryptoHybridKem`, uses native `MLKEM768-X25519`: Node 24, and Workers
+**with the `webcrypto_modern_algorithms` compatibility flag**. Node 22 and Safari have none;
+there, or without the flag, the call throws `HybridKemUnavailableError` saying to pass `kem`,
+and that error is never reported as a decryption failure. Lengths of everything a port returns
+are checked. Anything a KEM throws on attacker-supplied bytes becomes the one
+`VaultDecryptionError`.
+
+**A group has one algorithm.** `rotateGroup` keeps the fields' algorithm and refuses mixed
+fields and hybrid to X25519; X25519 to hybrid is the migration and uses a fresh seed. A group
+with no fields has no algorithm to keep, so **an empty hybrid group must name it**. A hybrid K1
+sealed to an X25519 recovery key K0 is refused, because breaking K0 would reveal K1; an X25519
+K1 under a hybrid K0 is allowed, and `removeKey` refuses an upgrade whose K0 is not hybrid
+before sending anything.
+
+**Never reuse a private half or a phrase as a seed.** An X25519 private half, or an existing
+24-word phrase, used as an X-Wing seed is revealed by whoever breaks the X25519 public half it
+already has, which is the break this exists to survive. A seed is 32 fresh random bytes,
+and `generateGroup` is the one path that makes it; `derivePublicKey` accepts any 32 bytes, so
+never hand it one that already had a life as something else.
+
+**Bundle version 2.** Version 1 cannot hold a 1216-byte public half. Version 2 keeps the 80-byte
+group record and spends bytes 16 to 48 on `public_offset`, `public_length`, `algorithm`
+(`1` X25519, `2` X-Wing) and 20 reserved zero bytes; the public half lives in `STRS`. The
+writer takes `header.version`, and **version 1 output is byte-identical to 0.6.0**
+(a golden bundle from the published package is in the tests). Version 1 writers refuse an
+X-Wing group. The reader loads 1 and 2 and refuses, at load, an unknown algorithm code, a length
+that does not fit its code, non-zero reserved bytes and a public half outside `STRS`; the half
+is an immutable region, so a field cannot be pointed at it. A 0.6.0 reader refuses a version 2
+bundle with `UnsupportedBundleVersionError`.
+
+**Capacity cost.** The extra 1088 bytes per field come out of the 10 MiB bundle: with one
+16-byte secret per connection, 1,000 connections are 1,390,400 bytes under X-Wing and 301,216
+under X25519, and about 7,500 X-Wing connections fill a bundle. Size a shard for the algorithm
+it holds.
+
+**Migration order.** A writer ahead of a reader writes what nobody can read, so go from the
+readers outward:
+
+1. Accept the catalog ADR ([socketzero/solution#72](https://github.com/socketzero/solution/issues/72)).
+2. Deploy readers (relays, shards, the API) that accept 1216-byte keys, `xwing-` envelopes and
+   bundle version 2, and run on a runtime with X-Wing or pass a `kem`.
+3. Only then move writers: publish version 2 bundles.
+4. Rotate groups to X-Wing one at a time (`removeKey` with `algorithm`, or `rotateGroup`),
+   giving a recovery key a hybrid K0 first. There is no way back to X25519 for a group.
+
+Seeing and verifying it: `s0bundle inspect` names each group's algorithm, and `--open` reveals
+X-Wing fields where the runtime can and says so where it cannot.
+
 ## Toolchain
 
 Node 22+ (developed on v25.2.1, where Web Crypto is on `globalThis`). ESM only, ES2023,
-`moduleResolution: "bundler"`.
+`moduleResolution: "bundler"`. X-Wing is native on Node 24 and needs a `kem` on 22 and 25.
 
 ```
 npm run typecheck   # tsc --noEmit, strictest practical settings
@@ -244,6 +341,12 @@ npm run test:cov    # vitest run --coverage, thresholds at 100
 npm run check       # typecheck && lint && test:cov
 npm run build       # tsc -p tsconfig.build.json -> dist/ with declarations
 ```
+
+CI runs the suite on Node 22 and 24, fails on 24 if a native X-Wing test was skipped, and runs
+`interop/run.mjs`: Node 24 and an exactly pinned workerd seal and open each other's envelopes
+and version 2 bundles (`WORKERD_BIN=... node interop/run.mjs` after `npm run build` and
+`npm ci --prefix interop`). Official X-Wing test vectors (draft-11, Appendix C) and a frozen
+envelope from an independent writer pin the format.
 
 Coverage thresholds are 100% for lines, functions, branches and statements over `src/**`,
 excluding tests and the `src/index.ts` barrel. A defect here writes credentials nobody can
@@ -257,4 +360,5 @@ not be introduced to make a gate pass.
 Implemented, with `src/integration.test.ts` proving the modules against each other rather
 than against fixtures: real X25519 groups, real API keys, real HKDF, a bundle emitted by
 `writeBundle` and read back by `readBundle`, a real rotation, and the forged bundles the
-reader has to refuse.
+reader has to refuse. X-Wing is implemented and tested but is **not yet a stored format**:
+see [the catalog](#the-catalog-is-the-specification).
