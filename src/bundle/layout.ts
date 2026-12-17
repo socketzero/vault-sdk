@@ -19,7 +19,16 @@
  *     +-----------------------------------------------------------------+
  */
 
-import { BundleCapacityError, BundleFormatError, type SectionKindName } from "../types.js";
+import {
+  BundleCapacityError,
+  BundleFormatError,
+  HYBRID_SEAL_ALGORITHM,
+  SEAL_ALGORITHM,
+  type SealAlgorithm,
+  type SectionKindName,
+  X25519_PUBLIC_KEY_BYTES,
+  XWING_PUBLIC_KEY_BYTES,
+} from "../types.js";
 
 // ---------------------------------------------------------------------------
 // Header
@@ -31,8 +40,15 @@ export const BUNDLE_MAGIC = "S0BUNDLE";
 export const BUNDLE_MAGIC_BYTES: Uint8Array = new Uint8Array([
   0x53, 0x30, 0x42, 0x55, 0x4e, 0x44, 0x4c, 0x45,
 ]);
-/** The one version this build writes and the only one it reads. */
+/** The default version: every group X25519, its public half inline. */
 export const BUNDLE_VERSION = 1;
+/**
+ * The version whose group records name their algorithm, so a bundle can carry
+ * X-Wing groups. Opt-in: a writer stamps it only when asked to.
+ */
+export const BUNDLE_VERSION_HYBRID = 2;
+/** Every version this build reads and writes. Anything else is refused. */
+export const BUNDLE_VERSIONS: readonly number[] = [BUNDLE_VERSION, BUNDLE_VERSION_HYBRID];
 /** Fixed. */
 export const HEADER_BYTES = 64;
 
@@ -179,13 +195,67 @@ export const GRUP_RECORD_BYTES = 80;
 
 export const GRUP_OFFSET = {
   GROUP_ID: 0, // 16 bytes, the UUID
-  PUBLIC_KEY: 16, // 32 bytes, K1's public half, in the clear
+  PUBLIC_KEY: 16, // 32 bytes, K1's public half, in the clear (version 1; see GRUP_V2_OFFSET)
   GENERATION: 48, // uint32, the group's own rotation counter
   BUCKET_OFFSET: 52, // uint32, absolute, to the first bucket entry
   BUCKET_COUNT: 56, // uint32
   RESERVED: 60, // uint32, must be zero
   PRIVATE_DESCRIPTOR: 64, // 16 bytes, the descriptor for the wrapped private half
 } as const;
+
+/**
+ * The version 2 group record. Still 80 bytes and identical but for bytes
+ * 16..48: an X-Wing public half is 1216 bytes, so it moves to STRS and the
+ * record points at it, together with the algorithm that says how to read it.
+ */
+export const GRUP_V2_OFFSET = {
+  GROUP_ID: 0, // 16 bytes, the UUID
+  PUBLIC_OFFSET: 16, // uint32, absolute, into STRS: K1's public half
+  PUBLIC_LENGTH: 20, // uint32, fixed by the algorithm
+  ALGORITHM: 24, // uint32, a GROUP_ALGORITHM code
+  KEY_RESERVED: 28, // 20 bytes, must be zero
+  GENERATION: 48,
+  BUCKET_OFFSET: 52,
+  BUCKET_COUNT: 56,
+  RESERVED: 60,
+  PRIVATE_DESCRIPTOR: 64,
+} as const;
+
+/** Bytes 28..48 of a version 2 group record. Must be zero. */
+export const GRUP_V2_KEY_RESERVED_BYTES = GRUP_V2_OFFSET.GENERATION - GRUP_V2_OFFSET.KEY_RESERVED;
+
+/**
+ * A group's algorithm as a version 2 record codes it. Zero is deliberately
+ * not a code: it is what a record that never set the field holds.
+ */
+export const GROUP_ALGORITHM = {
+  X25519: 1,
+  XWING: 2,
+} as const;
+
+/** The code a version 2 record stores for an algorithm. */
+export function groupAlgorithmCode(algorithm: SealAlgorithm): number {
+  if (algorithm === SEAL_ALGORITHM) return GROUP_ALGORITHM.X25519;
+  if (algorithm === HYBRID_SEAL_ALGORITHM) return GROUP_ALGORITHM.XWING;
+  throw new BundleFormatError(`no group algorithm code for ${String(algorithm)}`);
+}
+
+/**
+ * The algorithm a version 2 record's code names.
+ *
+ * @throws {BundleFormatError} for any other code. Never a default: a record
+ *   whose code is unknown, or forged down to X25519, is refused at load.
+ */
+export function groupAlgorithmOf(code: number): SealAlgorithm {
+  if (code === GROUP_ALGORITHM.X25519) return SEAL_ALGORITHM;
+  if (code === GROUP_ALGORITHM.XWING) return HYBRID_SEAL_ALGORITHM;
+  throw new BundleFormatError(`unknown group algorithm code ${code}`);
+}
+
+/** The one length a group's public half can have under its algorithm. */
+export function groupPublicKeyBytes(algorithm: SealAlgorithm): number {
+  return algorithm === SEAL_ALGORITHM ? X25519_PUBLIC_KEY_BYTES : XWING_PUBLIC_KEY_BYTES;
+}
 
 /** `key_id 16 | wrapped_offset 4 | wrapped_len 4`. */
 export const BUCKET_ENTRY_BYTES = 24;

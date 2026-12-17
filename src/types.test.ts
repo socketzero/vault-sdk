@@ -238,5 +238,15 @@ describe("errors", () => {
     expect(error.supported).toBe(1);
     expect(error.message).toBe("bundle version 4 is not supported; this reader implements 1");
     expect(error.name).toBe("UnsupportedBundleVersionError");
+    expect(error.supportedVersions).toEqual([1]);
+  });
+
+  test("an unsupported version lists every version the reader implements", () => {
+    const error = new UnsupportedBundleVersionError(3, 2, [1, 2]);
+
+    expect(error.found).toBe(3);
+    expect(error.supported).toBe(2);
+    expect(error.supportedVersions).toEqual([1, 2]);
+    expect(error.message).toBe("bundle version 3 is not supported; this reader implements 1, 2");
   });
 });

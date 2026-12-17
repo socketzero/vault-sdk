@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { BundleCapacityError, BundleFormatError } from "../types.js";
+import {
+  BundleCapacityError,
+  BundleFormatError,
+  HYBRID_SEAL_ALGORITHM,
+  SEAL_ALGORITHM,
+  type SealAlgorithm,
+} from "../types.js";
 import {
   BUCKET_ENTRY_BYTES,
   BUNDLE_MAGIC,
   BUNDLE_MAGIC_BYTES,
+  BUNDLE_VERSION,
+  BUNDLE_VERSION_HYBRID,
+  BUNDLE_VERSIONS,
   bucketEntryOffset,
   bucketOf,
   CHECKSUM_BYTES,
@@ -17,7 +26,14 @@ import {
   fieldDescriptorOffset,
   filtEntryOffset,
   formatUuid,
+  GROUP_ALGORITHM,
+  GRUP_OFFSET,
   GRUP_RECORD_BYTES,
+  GRUP_V2_KEY_RESERVED_BYTES,
+  GRUP_V2_OFFSET,
+  groupAlgorithmCode,
+  groupAlgorithmOf,
+  groupPublicKeyBytes,
   grupRecordOffset,
   HEADER_BYTES,
   HEADER_OFFSET,
@@ -246,5 +262,55 @@ describe("parseUuid", () => {
     ["non-hex", "0192f3g4-b5c6-7d8e-9f01-234567890abc"],
   ])("rejects %s", (_label, id) => {
     expect(() => parseUuid(id)).toThrow(BundleFormatError);
+  });
+});
+
+describe("bundle version 2", () => {
+  it("keeps version 1 the default and reads both", () => {
+    expect(BUNDLE_VERSION).toBe(1);
+    expect(BUNDLE_VERSION_HYBRID).toBe(2);
+    expect(BUNDLE_VERSIONS).toEqual([1, 2]);
+  });
+
+  it("keeps the group record 80 bytes, its key fields inside the old public-key gap", () => {
+    expect(GRUP_RECORD_BYTES).toBe(80);
+    expect(GRUP_V2_OFFSET.PUBLIC_OFFSET).toBe(GRUP_OFFSET.PUBLIC_KEY);
+    expect(GRUP_V2_OFFSET.PUBLIC_LENGTH).toBe(20);
+    expect(GRUP_V2_OFFSET.ALGORITHM).toBe(24);
+    expect(GRUP_V2_OFFSET.KEY_RESERVED).toBe(28);
+    expect(GRUP_V2_OFFSET.KEY_RESERVED + GRUP_V2_KEY_RESERVED_BYTES).toBe(GRUP_OFFSET.GENERATION);
+    for (const name of [
+      "GROUP_ID",
+      "GENERATION",
+      "BUCKET_OFFSET",
+      "BUCKET_COUNT",
+      "RESERVED",
+      "PRIVATE_DESCRIPTOR",
+    ] as const) {
+      expect(GRUP_V2_OFFSET[name]).toBe(GRUP_OFFSET[name]);
+    }
+  });
+
+  it("codes X25519 as 1 and X-Wing as 2, both ways", () => {
+    expect(GROUP_ALGORITHM).toEqual({ X25519: 1, XWING: 2 });
+    expect(groupAlgorithmCode(SEAL_ALGORITHM)).toBe(1);
+    expect(groupAlgorithmCode(HYBRID_SEAL_ALGORITHM)).toBe(2);
+    expect(groupAlgorithmOf(1)).toBe(SEAL_ALGORITHM);
+    expect(groupAlgorithmOf(2)).toBe(HYBRID_SEAL_ALGORITHM);
+  });
+
+  it.each([0, 3, 0xffffffff])("refuses algorithm code %s", (code) => {
+    // Zero is what a writer that forgot the field leaves behind, so it is no
+    // default: an unknown code refuses the bundle rather than guessing X25519.
+    expect(() => groupAlgorithmOf(code)).toThrow(BundleFormatError);
+  });
+
+  it("refuses to code an algorithm it does not know", () => {
+    expect(() => groupAlgorithmCode("rsa" as SealAlgorithm)).toThrow(BundleFormatError);
+  });
+
+  it("names the public half's length for each algorithm", () => {
+    expect(groupPublicKeyBytes(SEAL_ALGORITHM)).toBe(32);
+    expect(groupPublicKeyBytes(HYBRID_SEAL_ALGORITHM)).toBe(1216);
   });
 });

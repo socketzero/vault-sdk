@@ -445,7 +445,14 @@ export interface KeyGroupView {
   readonly recordOffset: number;
   readonly groupIdBytes: () => Uint8Array;
   readonly groupId: () => string;
+  /** 32 bytes (X25519) or 1216 (X-Wing), a view where it lies. */
   readonly publicKey: () => PublicKey;
+  /**
+   * The algorithm the group's fields are sealed with: what a relay passes to
+   * `open(fieldBytes, k1, aad, { algorithm })`, since a field's bytes carry no
+   * tag. Always X25519 in a version 1 bundle; recorded per group in version 2.
+   */
+  readonly algorithm: () => SealAlgorithm;
   readonly generation: () => number;
   readonly bucketSize: number;
   readonly bucketEntry: (index: number) => BucketEntryView | undefined;
@@ -526,7 +533,8 @@ export interface BundleView {
   /**
    * Write plaintext into the slot its own ciphertext occupied: bytes, then
    * `plain_len`, then `state` — in one synchronous block, flag published last.
-   * An envelope is always exactly 60 bytes larger than its plaintext, so it fits.
+   * An envelope is always larger than its plaintext (by 60 bytes, 1148 for
+   * X-Wing), so it fits.
    */
   readonly writeBack: (descriptor: FieldDescriptor, plaintext: Uint8Array) => FieldDescriptor;
 }
@@ -539,6 +547,7 @@ export interface BundleView {
 export type VisibleValue = string | number | boolean;
 
 export interface BundleHeaderInput {
+  /** 1, or 2 for a bundle that may carry X-Wing groups. Nothing else is written. */
   readonly version: number;
   readonly generation: bigint;
   /** Unix millis. */
@@ -664,12 +673,22 @@ export class BundleFormatError extends VaultError {
  */
 export class UnsupportedBundleVersionError extends VaultError {
   readonly found: number;
+  /** The newest version the reader implements. */
   readonly supported: number;
-  constructor(found: number, supported: number) {
-    super(`bundle version ${found} is not supported; this reader implements ${supported}`);
+  /** Every version the reader implements. */
+  readonly supportedVersions: readonly number[];
+  constructor(
+    found: number,
+    supported: number,
+    supportedVersions: readonly number[] = [supported],
+  ) {
+    super(
+      `bundle version ${found} is not supported; this reader implements ${supportedVersions.join(", ")}`,
+    );
     this.name = "UnsupportedBundleVersionError";
     this.found = found;
     this.supported = supported;
+    this.supportedVersions = supportedVersions;
   }
 }
 

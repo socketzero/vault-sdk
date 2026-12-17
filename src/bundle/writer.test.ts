@@ -301,11 +301,11 @@ describe("the header", () => {
   });
 
   it("refuses to stamp a version it does not implement", () => {
-    // One layout, one number. A caller-chosen version would let the writer emit
-    // a bundle no reader accepts, and the mismatch would only surface as a
-    // refusal at load on some other machine.
-    expect(() => writeBundle(bundle({ header: { ...bundle().header, version: 2 } }))).toThrow(
-      /bundle version must be 1/,
+    // Two layouts, two numbers. Any other would let the writer emit a bundle no
+    // reader accepts, and the mismatch would only surface as a refusal at load
+    // on some other machine.
+    expect(() => writeBundle(bundle({ header: { ...bundle().header, version: 3 } }))).toThrow(
+      /bundle version must be 1 or 2/,
     );
     expect(() => writeBundle(bundle({ header: { ...bundle().header, version: 0 } }))).toThrow(
       RangeError,

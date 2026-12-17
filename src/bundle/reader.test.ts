@@ -19,6 +19,7 @@ import {
 import {
   BUNDLE_MAGIC_BYTES,
   BUNDLE_VERSION,
+  BUNDLE_VERSION_HYBRID,
   CONN_HEADER_BYTES,
   CONN_OFFSET,
   CONN_RECORD_BYTES,
@@ -465,7 +466,7 @@ describe("readBundle: refusing what it cannot read", () => {
   });
 
   it("refuses a version it does not know, reporting both versions", () => {
-    const bytes = headerOnly({ version: BUNDLE_VERSION + 1 });
+    const bytes = headerOnly({ version: BUNDLE_VERSION_HYBRID + 1 });
     expect(() => readBundle(bytes)).toThrow(UnsupportedBundleVersionError);
     try {
       readBundle(bytes);
@@ -473,8 +474,8 @@ describe("readBundle: refusing what it cannot read", () => {
     } catch (error) {
       expect(error).toBeInstanceOf(UnsupportedBundleVersionError);
       const refusal = error as UnsupportedBundleVersionError;
-      expect(refusal.found).toBe(BUNDLE_VERSION + 1);
-      expect(refusal.supported).toBe(BUNDLE_VERSION);
+      expect(refusal.found).toBe(BUNDLE_VERSION_HYBRID + 1);
+      expect(refusal.supported).toBe(BUNDLE_VERSION_HYBRID);
     }
   });
 
