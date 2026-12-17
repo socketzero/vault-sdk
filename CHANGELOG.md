@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.0](https://github.com/socketzero/vault-sdk/compare/v0.6.0...v0.7.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* sealRecovery(k1, k0Public, groupId) now needs a fourth argument, { algorithm }. rotateGroup with an empty field list needs { algorithm } as its seventh argument. Calls with fields are unchanged.
+
+### Features
+
+* opt-in X-Wing post-quantum envelope and bundle version 2 ([#14](https://github.com/socketzero/vault-sdk/issues/14)) ([ee6cc3c](https://github.com/socketzero/vault-sdk/commit/ee6cc3c3ac2ff3de29390f2d411dad11c4bbe357))
+
 ## [0.6.0](https://github.com/socketzero/vault-sdk/compare/v0.5.0...v0.6.0) (2026-11-12)
 
 
