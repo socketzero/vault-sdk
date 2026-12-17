@@ -26,6 +26,9 @@ somebody's first relayed call, with the plaintext long gone.
 - **npm** — <https://www.npmjs.com/package/@socket0/vault-sdk>
 - **Source** — <https://github.com/socketzero/vault-sdk>
 - **Playground** — <https://vault.socket0.com> ([source](https://github.com/socketzero/vault-playground))
+- **Video** — <https://youtu.be/3Z7Mkl24-x4> (71 seconds)
+
+[![Vault SDK in 71 seconds: seal secrets so your own server can't read them](https://img.youtube.com/vi/3Z7Mkl24-x4/maxresdefault.jpg)](https://youtu.be/3Z7Mkl24-x4)
 
 ## Try it before you depend on it
 
