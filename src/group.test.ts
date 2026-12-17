@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { deriveWrapKey } from "./api-key.js";
 import { parseUuid } from "./bundle/layout.js";
 import { fieldAssociatedData, open, seal } from "./envelope.js";
@@ -11,6 +11,9 @@ import {
   WRAPPED_PRIVATE_KEY_BYTES,
   wrap,
 } from "./group.js";
+import { nobleHybridKem } from "./hybrid-kem.fixture.js";
+import type { HybridKem } from "./hybrid-kem.js";
+import { openRecovery } from "./recovery.js";
 import type {
   ApiKeyBytes,
   BucketEntry,
@@ -19,7 +22,14 @@ import type {
   PublicKey,
   SealedField,
 } from "./types.js";
-import { asApiKeyBytes, asPrivateKey, asPublicKey, VaultDecryptionError } from "./types.js";
+import {
+  asApiKeyBytes,
+  asPrivateKey,
+  asPublicKey,
+  HYBRID_SEAL_ALGORITHM,
+  SEAL_ALGORITHM,
+  VaultDecryptionError,
+} from "./types.js";
 
 const TENANT = "tenant_01JC0000000000000000000000";
 const OTHER_TENANT = "tenant_01JC1111111111111111111111";
@@ -634,5 +644,176 @@ describe("rotateGroup", () => {
     );
 
     expect(rotation.bucket.map((entry) => entry.keyId)).toEqual(before.map((entry) => entry.keyId));
+  });
+});
+
+describe("rotateGroup across algorithms", () => {
+  const kem = nobleHybridKem;
+  const H = HYBRID_SEAL_ALGORITHM;
+  const CONNECTION = parseUuid("01c00000-0000-4000-8000-000000000002");
+
+  async function fields(publicKey: PublicKey, names: readonly string[]): Promise<SealedField[]> {
+    return Promise.all(
+      names.map(async (fieldName) => ({
+        identity: { connectionUuid: CONNECTION, fieldName },
+        envelope: await seal(
+          new TextEncoder().encode(`value of ${fieldName}`),
+          publicKey,
+          fieldAssociatedData(CONNECTION, fieldName),
+          { kem },
+        ),
+      })),
+    );
+  }
+
+  async function opened(field: SealedField, privateKey: PrivateKey): Promise<string> {
+    return new TextDecoder().decode(
+      await open(
+        field.envelope,
+        privateKey,
+        fieldAssociatedData(CONNECTION, field.identity.fieldName),
+        {
+          kem,
+        },
+      ),
+    );
+  }
+
+  it("generates an X-Wing group on request", async () => {
+    const group = await generateGroup({ algorithm: H, kem });
+    expect(group.publicKey).toHaveLength(1216);
+    expect(group.privateKey).toHaveLength(32);
+  });
+
+  it("migrates X25519 to X-Wing with a fresh seed, resealing every field", async () => {
+    const old = await generateGroup();
+    const sealed = await fields(old.publicKey, ["password", "api_key"]);
+    const rotation = await rotateGroup(
+      old.privateKey,
+      sealed,
+      [apiKeyBytes()],
+      TENANT,
+      GROUP,
+      undefined,
+      {
+        algorithm: H,
+        kem,
+      },
+    );
+
+    expect(rotation.publicKey).toHaveLength(1216);
+    expect(Array.from(rotation.privateKey)).not.toEqual(Array.from(old.privateKey));
+    for (const field of rotation.fields) {
+      expect(field.envelope.startsWith(`${H}:`)).toBe(true);
+      expect(await opened(field, rotation.privateKey)).toBe(`value of ${field.identity.fieldName}`);
+    }
+  });
+
+  it("keeps a hybrid group hybrid by default, read off its fields", async () => {
+    const old = await generateGroup({ algorithm: H, kem });
+    const sealed = await fields(old.publicKey, ["password"]);
+    const rotation = await rotateGroup(
+      old.privateKey,
+      sealed,
+      [apiKeyBytes()],
+      TENANT,
+      GROUP,
+      undefined,
+      {
+        kem,
+      },
+    );
+
+    expect(rotation.publicKey).toHaveLength(1216);
+    expect(await opened(rotation.fields[0] as SealedField, rotation.privateKey)).toBe(
+      "value of password",
+    );
+  });
+
+  it("rotates an empty hybrid group to X25519 unless it names the algorithm", async () => {
+    const old = await generateGroup({ algorithm: H, kem });
+    const unnamed = await rotateGroup(old.privateKey, [], [apiKeyBytes()], TENANT, GROUP);
+    const named = await rotateGroup(old.privateKey, [], [apiKeyBytes()], TENANT, GROUP, undefined, {
+      algorithm: H,
+      kem,
+    });
+
+    expect(unnamed.publicKey).toHaveLength(32);
+    expect(named.publicKey).toHaveLength(1216);
+  });
+
+  it("refuses to rotate X-Wing fields down to X25519, before generating anything", async () => {
+    const old = await generateGroup({ algorithm: H, kem });
+    const sealed = await fields(old.publicKey, ["password"]);
+    const watched: HybridKem = { ...kem, derivePublicKey: vi.fn(kem.derivePublicKey) };
+
+    await expect(
+      rotateGroup(old.privateKey, sealed, [apiKeyBytes()], TENANT, GROUP, undefined, {
+        algorithm: SEAL_ALGORITHM,
+        kem: watched,
+      }),
+    ).rejects.toThrow(`refusing to rotate a ${H} group down to ${SEAL_ALGORITHM}`);
+    expect(watched.derivePublicKey).not.toHaveBeenCalled();
+  });
+
+  it("refuses fields sealed with mixed algorithms", async () => {
+    const [x, h] = await Promise.all([generateGroup(), generateGroup({ algorithm: H, kem })]);
+    const mixed = [...(await fields(x.publicKey, ["a"])), ...(await fields(h.publicKey, ["b"]))];
+
+    await expect(
+      rotateGroup(x.privateKey, mixed, [apiKeyBytes()], TENANT, GROUP, undefined, {
+        algorithm: H,
+        kem,
+      }),
+    ).rejects.toThrow(
+      `a group's fields are sealed with one algorithm, found ${SEAL_ALGORITHM} and ${H}`,
+    );
+  });
+
+  it("refuses an X-Wing K1 with an X25519 recovery key, and seals to a hybrid one", async () => {
+    const old = await generateGroup();
+    const [weakK0, strongK0] = await Promise.all([
+      generateGroup(),
+      generateGroup({ algorithm: H, kem }),
+    ]);
+    const sealed = await fields(old.publicKey, ["password"]);
+
+    await expect(
+      rotateGroup(old.privateKey, sealed, [apiKeyBytes()], TENANT, GROUP, weakK0.publicKey, {
+        algorithm: H,
+        kem,
+      }),
+    ).rejects.toThrow(/cannot be sealed to a x25519-hkdf-aesgcm recovery key/);
+
+    const rotation = await rotateGroup(
+      old.privateKey,
+      sealed,
+      [apiKeyBytes()],
+      TENANT,
+      GROUP,
+      strongK0.publicKey,
+      { algorithm: H, kem },
+    );
+    const k1 = await openRecovery(
+      rotation.recovery as string,
+      strongK0.privateKey,
+      GROUP,
+      rotation.publicKey,
+      { kem },
+    );
+    expect(Array.from(k1)).toEqual(Array.from(rotation.privateKey));
+  });
+
+  it("fails as decryption when a hybrid field was sealed to another group", async () => {
+    // One group's fields swapped for envelopes sealed to another X-Wing key
+    // fail as decryption, never as a silent partial result.
+    const [old, other] = await Promise.all([
+      generateGroup({ algorithm: H, kem }),
+      generateGroup({ algorithm: H, kem }),
+    ]);
+    const foreign = await fields(other.publicKey, ["password"]);
+    await expect(
+      rotateGroup(old.privateKey, foreign, [apiKeyBytes()], TENANT, GROUP, undefined, { kem }),
+    ).rejects.toBeInstanceOf(VaultDecryptionError);
   });
 });

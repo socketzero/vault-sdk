@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { base64Decode } from "./encoding.js";
 import {
   derivePublicKey,
   fieldAssociatedData,
@@ -7,9 +8,17 @@ import {
   seal,
 } from "./envelope.js";
 import { generateGroup, rotateGroup } from "./group.js";
+import { nobleHybridKem } from "./hybrid-kem.fixture.js";
+import type { HybridKem } from "./hybrid-kem.js";
 import { openRecovery, sealRecovery } from "./recovery.js";
-import type { ApiKeyBytes, PrivateKey, PublicKey, SealedField } from "./types.js";
-import { asApiKeyBytes, VaultDecryptionError } from "./types.js";
+import type { ApiKeyBytes, PrivateKey, PublicKey, SealAlgorithm, SealedField } from "./types.js";
+import {
+  asApiKeyBytes,
+  HYBRID_SEAL_ALGORITHM,
+  SEAL_ALGORITHM,
+  VaultDecryptionError,
+  VaultError,
+} from "./types.js";
 
 const TENANT = "tenant_01JC0000000000000000000000";
 const GROUP = "default";
@@ -208,5 +217,103 @@ describe("rotateGroup with a recovery key", () => {
     await expect(
       rotateGroup(old.privateKey, [], [], TENANT, GROUP, k0.publicKey),
     ).rejects.toBeInstanceOf(RangeError);
+  });
+});
+
+describe("recovery with X-Wing", () => {
+  const kem = nobleHybridKem;
+  const H = HYBRID_SEAL_ALGORITHM;
+
+  it("seals a hybrid K1 to a hybrid K0 and opens it back", async () => {
+    const [k1, k0] = await Promise.all([
+      generateGroup({ algorithm: H, kem }),
+      generateGroup({ algorithm: H, kem }),
+    ]);
+    const entry = await sealRecovery(k1.privateKey, k0.publicKey, GROUP, { algorithm: H, kem });
+
+    expect(entry.startsWith(`${H}:`)).toBe(true);
+    const opened = await openRecovery(entry, k0.privateKey, GROUP, k1.publicKey, { kem });
+    expect(bytes(opened)).toEqual(bytes(k1.privateKey));
+  });
+
+  it("seals an X25519 K1 to a hybrid K0: the stronger key may hold the weaker", async () => {
+    const [k1, k0] = await Promise.all([generateGroup(), generateGroup({ algorithm: H, kem })]);
+    const entry = await sealRecovery(k1.privateKey, k0.publicKey, GROUP, { kem });
+
+    expect(entry.startsWith(`${H}:`)).toBe(true);
+    const opened = await openRecovery(entry, k0.privateKey, GROUP, k1.publicKey, { kem });
+    expect(bytes(opened)).toEqual(bytes(k1.privateKey));
+  });
+
+  it("refuses a hybrid K1 under an X25519 K0, before any KEM call", async () => {
+    const k1 = await generateGroup({ algorithm: H, kem });
+    const k0 = await generateGroup();
+    const watched: HybridKem = {
+      derivePublicKey: vi.fn(kem.derivePublicKey),
+      encapsulate: vi.fn(kem.encapsulate),
+      decapsulate: vi.fn(kem.decapsulate),
+    };
+
+    await expect(
+      sealRecovery(k1.privateKey, k0.publicKey, GROUP, { algorithm: H, kem: watched }),
+    ).rejects.toThrow(
+      `a ${H} K1 cannot be sealed to a ${SEAL_ALGORITHM} recovery key: breaking the recovery key would reveal K1`,
+    );
+    expect(watched.derivePublicKey).not.toHaveBeenCalled();
+    expect(watched.encapsulate).not.toHaveBeenCalled();
+  });
+
+  it("refuses an algorithm it does not speak", async () => {
+    const [k1, k0] = await Promise.all([generateGroup(), generateGroup()]);
+    await expect(
+      sealRecovery(k1.privateKey, k0.publicKey, GROUP, { algorithm: "rsa" as SealAlgorithm }),
+    ).rejects.toThrow(VaultError);
+  });
+
+  it("opens a raw-bytes entry as the K0 algorithm it is told", async () => {
+    const [k1, k0] = await Promise.all([
+      generateGroup({ algorithm: H, kem }),
+      generateGroup({ algorithm: H, kem }),
+    ]);
+    const entry = await sealRecovery(k1.privateKey, k0.publicKey, GROUP, { algorithm: H, kem });
+    const raw = base64Decode(entry.slice(H.length + 1));
+
+    const opened = await openRecovery(raw, k0.privateKey, GROUP, k1.publicKey, {
+      algorithm: H,
+      kem,
+    });
+    expect(bytes(opened)).toEqual(bytes(k1.privateKey));
+  });
+
+  it("refuses a hybrid entry presented against another generation's public half", async () => {
+    const [k1, next, k0] = await Promise.all([
+      generateGroup({ algorithm: H, kem }),
+      generateGroup({ algorithm: H, kem }),
+      generateGroup({ algorithm: H, kem }),
+    ]);
+    const entry = await sealRecovery(k1.privateKey, k0.publicKey, GROUP, { algorithm: H, kem });
+
+    await expect(
+      openRecovery(entry, k0.privateKey, GROUP, next.publicKey, { kem }),
+    ).rejects.toBeInstanceOf(VaultDecryptionError);
+  });
+
+  it("refuses an X25519 K1's half presented as a hybrid generation", async () => {
+    // Sealed under the hybrid generation's binding, but the plaintext is some
+    // other 32 bytes: the derived X-Wing key does not match, so it is refused.
+    const [k1, k0, impostor] = await Promise.all([
+      generateGroup({ algorithm: H, kem }),
+      generateGroup({ algorithm: H, kem }),
+      generateGroup(),
+    ]);
+    const forged = await seal(
+      impostor.privateKey,
+      k0.publicKey,
+      recoveryAssociatedData(GROUP, k1.publicKey),
+      { kem },
+    );
+    await expect(
+      openRecovery(forged, k0.privateKey, GROUP, k1.publicKey, { kem }),
+    ).rejects.toBeInstanceOf(VaultDecryptionError);
   });
 });
