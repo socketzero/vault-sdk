@@ -373,7 +373,7 @@ not be introduced to make a gate pass.
 
 What this package can prove about itself, cheapest first, and how each proof is produced:
 [docs/certification](docs/certification/README.md). Supply-chain and code-scanning checks run as
-GitHub Actions (provenance on every npm release, CodeQL, OpenSSF Scorecard, Dependabot); the
+GitHub Actions (npm provenance since 0.4.0, CodeQL, OpenSSF Scorecard, Dependabot); the
 steps a person has to do each have a guide there. Nothing here is a FIPS, Common Criteria or
 third-party audit claim, and the guides say what not to claim.
 

@@ -43,7 +43,7 @@ Rules this folder follows:
 |---|---|---|---|---|---|
 | 2 | SECURITY.md + private reporting | a private disclosure path exists | $0 | [repo-settings](repo-settings.md) | file in PR #19; setting via script |
 | 5 | npm 2FA-only, tokens disallowed | no token publish path | $0 | [npm-publishing-2fa](npm-publishing-2fa.md) | to do |
-| 5 | GitHub immutable releases | tags and assets cannot be rewritten | $0 | [immutable-releases](immutable-releases.md) | to do; test against release-please first |
+| 5 | GitHub immutable releases | tags and assets cannot be rewritten | $0 | [immutable-releases](immutable-releases.md) | **blocked**: PR #25 uploads assets after publish |
 | 9 | Socket.dev OSS plan | third-party package-risk scoring | $0 | [best-practices-badge](best-practices-badge.md#socketdev-open-source-plan) | to do |
 | 10 | Honest FIPS statement | AES-GCM and HKDF run in a validated module on Node | $0 | [fips-statement](fips-statement.md) | to do |
 | 11 | PQ-readiness statement | precise, defensible PQ claim | $0 | [pq-statement](pq-statement.md) | to do |
@@ -65,7 +65,7 @@ Rules this folder follows:
 
 | # | Rung | Proves | Cost | Guide | Status |
 |---|---|---|---|---|---|
-| 23 | Scoped crypto-design + code review, public report | independent experts found no critical flaw at version X | €10k–30k EU boutique, $25k–100k ToB-class | [crypto-audit](crypto-audit.md) | **first thing worth paying for** |
+| 23 | Scoped crypto-design + code review, public report | independent experts found no critical flaw at version X | Securitum €640–890/day × 10–20 days = €6.4k–17.8k (cited rate); Trail of Bits ≈ $25k/eng-week, secondary source ([7blocklabs](https://www.7blocklabs.com/blog/smart-contract-audit-cost-range-2026-and-trail-of-bits-smart-contract-audit-cost-benchmarks)) | [crypto-audit](crypto-audit.md) | **first thing worth paying for** |
 | 24 | SOC 2 auditor (Type I $5k–20k, II $8k–50k+, vendor ranges) | as above | see above | [iso-27001-and-soc2](iso-27001-and-soc2.md) | later |
 | 27 | ANSSI CSPN (France, first-level certificate) | black-box evaluation, ≤60 lab person-days | quote-only | [anssi-cspn](anssi-cspn.md) | later, on customer demand |
 | 28 | HITRUST e1 → i1 | healthcare-grade control assurance | e1 ~$35k–50k, i1 ~$40k–80k (estimates) | [hitrust](hitrust.md) | later, when a health system asks |
@@ -78,7 +78,7 @@ ISO 27001 is covered in [iso-27001-and-soc2](iso-27001-and-soc2.md); its cost wa
 ## Order of work
 
 1. **Now, free, about a week:** run `scripts/repo-settings.sh apply` ([repo-settings](repo-settings.md)),
-   npm 2FA-only, immutable releases (after a release-please dry run), Best Practices badge, FIPS and PQ statements.
+   npm 2FA-only, Best Practices badge, FIPS and PQ statements.
 2. **This quarter, low cost:** spec and threat model, Verifpal model, property and differential tests,
    SLSA L3, CRA process, SOC 2 Type I kick-off, grant applications.
 3. **Later, paid:** the scoped crypto review (spec and frozen scope first, because scoping alone has halved quotes),
@@ -88,7 +88,7 @@ ISO 27001 is covered in [iso-27001-and-soc2](iso-27001-and-soc2.md); its cost wa
 
 [flow.svg](flow.svg) is the picture. In words:
 
-- every pull request is labelled `crypto-relevant` or `hygiene-only` from `.github/crypto-paths.txt`;
+- every pull request is labelled `crypto-relevant` or `hygiene-only` from `.github/crypto-paths.txt` (fail closed: all of `src/`, `bin/` and the build inputs count, minus an explicit allow-list);
 - every release gets provenance, an SBOM with attestation and a Scorecard run;
 - a security fix follows [security-fix-runbook](security-fix-runbook.md); the automated rungs re-run on the patch release;
 - the audit badge says "audited v0.x + N crypto commits". When N passes the threshold the delta-review

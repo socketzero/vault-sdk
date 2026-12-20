@@ -8,6 +8,9 @@
 #                     1 drift: something is set differently
 #                     3 no drift seen, but at least one setting could not be read
 #                       with this token (needs admin); treated as a warning
+# Settings: ruleset, private vulnerability reporting, Dependabot alerts and
+# security updates, secret scanning + push protection, CodeQL default setup off,
+# two labels.
 # apply exit code is 0 on success, non-zero on the first failed call.
 #
 # Not managed here, on purpose (see docs/certification/):
@@ -55,7 +58,7 @@ read_api() { gh api "$@" 2>/dev/null; }
 
 ruleset_body() {
   local checks
-  checks=$(printf '%s\n' "${REQUIRED_CHECKS[@]}" | jq -R '{context: .}' | jq -s .)
+  checks=$(printf '%s\n' "${REQUIRED_CHECKS[@]}" | jq -R '{context: ., integration_id: 15368}' | jq -s .)
   jq -n --arg name "$RULESET_NAME" --argjson checks "$checks" '{
     name: $name,
     target: "branch",
@@ -100,8 +103,16 @@ apply() {
   gh api -X PUT "repos/$REPO/private-vulnerability-reporting" > /dev/null
   ok "private vulnerability reporting enabled"
 
+  # Security updates need the alerts first; without them the next call is a 422.
+  gh api -X PUT "repos/$REPO/vulnerability-alerts" > /dev/null
+  ok "Dependabot alerts enabled"
+
   gh api -X PUT "repos/$REPO/automated-security-fixes" > /dev/null
   ok "Dependabot security updates enabled"
+
+  jq -n '{security_and_analysis: {secret_scanning: {status: "enabled"}, secret_scanning_push_protection: {status: "enabled"}}}' \
+    | gh api -X PATCH "repos/$REPO" --input - > /dev/null
+  ok "secret scanning and push protection enabled"
 
   # CodeQL runs from .github/workflows/codeql.yml (advanced setup). Default
   # setup would upload a second analysis for the same language.
@@ -161,6 +172,26 @@ verify() {
     [ "$(jq -r .enabled <<< "$body")" = true ] && ok "private vulnerability reporting on" || bad "private vulnerability reporting is off"
   else
     warn "private vulnerability reporting: not readable with this token"
+  fi
+
+  # --- Dependabot alerts: 204 = on, 404 = off, 403 = not readable with this token
+  local code
+  code=$(gh api -i "repos/$REPO/vulnerability-alerts" 2>&1 | head -n1 | awk '{print $2}' || true)
+  case "$code" in
+    204) ok "Dependabot alerts on" ;;
+    404) bad "Dependabot alerts are off" ;;
+    *)   warn "Dependabot alerts: not readable with this token (HTTP ${code:-?})" ;;
+  esac
+
+  # --- secret scanning and push protection (security_and_analysis is visible to admins only)
+  if body=$(read_api "repos/$REPO") && [ "$(jq -r '.security_and_analysis // "none"' <<< "$body")" != none ]; then
+    local f
+    for f in secret_scanning secret_scanning_push_protection; do
+      [ "$(jq -r --arg f "$f" '.security_and_analysis[$f].status' <<< "$body")" = enabled ] \
+        && ok "$f enabled" || bad "$f is not enabled"
+    done
+  else
+    warn "secret scanning settings: not readable with this token"
   fi
 
   # --- Dependabot security updates

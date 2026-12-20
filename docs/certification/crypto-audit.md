@@ -5,8 +5,8 @@
 
 ## Price anchors (cash)
 
-- EU boutique: Securitum €640–890 per day (<https://securitum.com/pricing.html>); 10–20 days ≈ **€10k–30k** at €1,000–1,500 a day.
-- Trail of Bits-class: about $25k per engineer-week (secondary source, medium-low confidence) → 1–4 weeks = **$25k–100k**.
+- EU boutique: Securitum €640–890 per day (<https://securitum.com/pricing.html>); 10–20 days = **€6.4k–17.8k** (10 × 640 = 6,400; 20 × 890 = 17,800).
+- Trail of Bits-class: about $25k per engineer-week. **Secondary source only**, medium-low confidence; the primary document was not verified (<https://www.7blocklabs.com/blog/smart-contract-audit-cost-range-2026-and-trail-of-bits-smart-contract-audit-cost-benchmarks>). 1–4 weeks × $25k = $25k–100k.
 - Oak Security: $44k per week for a 5-person team (<https://polkadot.subsquare.io/referenda/1520>).
 - Least Authority: €62.9k after scoping down from about €110k (<https://www.dashcentral.org/p/DCG-Core-Audit>).
 - Size reference: Trail of Bits reviewed noble-curves in 2 weeks (<https://trailofbits.com/library/noble-curves-library/>).

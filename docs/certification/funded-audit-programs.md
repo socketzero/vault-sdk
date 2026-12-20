@@ -13,7 +13,7 @@ scores poorly on "critical infrastructure / traction" tests. Apply anyway; it is
 | GitHub Secure Open Source Fund (US) | $10,000 and a 3-week security course; not an audit | needs demonstrated traction | <https://github.com/open-source/github-secure-open-source-fund> |
 | OSTIF | brokers sponsor-funded audits; AWS-funded ones averaged $74k | no public intake | <https://ostif.org/ostif-helps-foundations/> |
 
-Mozilla MOSS is closed.
+Mozilla MOSS is on indefinite hiatus (<https://www.mozilla.org/moss>).
 
 ## Steps
 

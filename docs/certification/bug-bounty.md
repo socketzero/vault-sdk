@@ -9,7 +9,7 @@ HackerOne $10k–255k/month) and are **unverified**. Source: <https://www.intigr
 - **Intigriti** (Belgium) and **YesWeHack** (France): EU platforms, custom quotes. YesWeHack was not researched: **verify before relying on it**.
 - **HackerOne Community Edition** (US): free for OSS projects, but it prefers non-commercial projects; eligibility for a vendor SDK is doubtful.
 - **Bugcrowd** (US): quote-only.
-- huntr no longer takes OSS submissions (stopped 2026-06-30).
+- huntr no longer takes OSS submissions (stopped 2026-06-30; <https://blog.huntr.com/huntr-2-0-faq>).
 
 ## Steps
 

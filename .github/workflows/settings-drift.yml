@@ -23,13 +23,9 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      security-events: read # CodeQL default-setup state
       issues: write # open, update and close the one drift issue
     env:
-      # GITHUB_TOKEN cannot read every setting (private vulnerability reporting
-      # and Dependabot security updates need repo admin). An optional fine-grained
-      # token in SETTINGS_AUDIT_TOKEN (read-only "Administration") makes those
-      # checks real; without it they degrade to a warning, never a false failure.
-      GH_TOKEN: ${{ secrets.SETTINGS_AUDIT_TOKEN || github.token }}
       REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
@@ -39,6 +35,14 @@ jobs:
 
       - name: Verify
         id: verify
+        env:
+          # GITHUB_TOKEN cannot read every setting (private vulnerability reporting,
+          # secret scanning and Dependabot settings need repo admin). An optional
+          # fine-grained read-only "Administration" token in SETTINGS_AUDIT_TOKEN makes
+          # those checks real; without it they degrade to a warning. The token is used
+          # on this step ONLY: the issue steps below use the job's own github.token,
+          # because a read-only PAT cannot write issues.
+          GH_TOKEN: ${{ secrets.SETTINGS_AUDIT_TOKEN || github.token }}
         run: |
           set +e
           ./scripts/repo-settings.sh verify | tee verify.txt
@@ -51,6 +55,8 @@ jobs:
         run: echo "::warning title=Settings not fully verifiable::Some settings need repo admin to read. Add the SETTINGS_AUDIT_TOKEN secret (docs/certification/repo-settings.md)."
 
       - name: Open or update the drift issue
+        env:
+          GH_TOKEN: ${{ github.token }}
         if: steps.verify.outputs.code == '1'
         run: |
           {
@@ -70,6 +76,8 @@ jobs:
           fi
 
       - name: Close the drift issue once clean
+        env:
+          GH_TOKEN: ${{ github.token }}
         if: steps.verify.outputs.code == '0'
         run: |
           number=$(gh issue list --repo "$REPO" --state open --search 'in:title "Repository settings drift"' --json number,title -q '.[] | select(.title == "Repository settings drift") | .number' | head -n1)
