@@ -1,0 +1,14 @@
+# Paths whose change can alter what the library does with key material or what
+# bytes it writes. One glob per line; blank lines and # comments are ignored.
+# Matching is bash `case` style: `*` crosses `/`, so `src/bundle/*` is a tree.
+# Used by .github/workflows/crypto-paths.yml; the release-evidence workflow
+# reuses this file to count crypto commits since the last audited version.
+# Test and fixture files next to these (src/envelope.test.ts, ...) match too:
+# a changed test of a crypto path is a crypto-relevant change.
+src/envelope*
+src/hybrid-kem*
+src/api-key*
+src/group*
+src/recovery*
+src/bundle/*
+src/encoding*

@@ -9,9 +9,12 @@
 [![module](https://img.shields.io/badge/module-ESM_only-4A56C0)](#toolchain)
 [![crypto](https://img.shields.io/badge/crypto-Web_Crypto_only-4A56C0)](#invariants)
 [![unpacked size](https://img.shields.io/npm/unpacked-size/%40socket0%2Fvault-sdk?color=4A56C0&label=unpacked)](https://www.npmjs.com/package/@socket0/vault-sdk?activeTab=code)
-[![playground](https://img.shields.io/badge/playground-vault.socket0.com-4A56C0)](https://vault.socket0.com)
+[![Vault Playground](https://img.shields.io/badge/Vault_Playground-vault.socket0.com-4A56C0)](https://vault.socket0.com)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/socketzero/vault-sdk/badge)](https://scorecard.dev/viewer/?uri=github.com/socketzero/vault-sdk)
+[![CodeQL](https://github.com/socketzero/vault-sdk/actions/workflows/codeql.yml/badge.svg)](https://github.com/socketzero/vault-sdk/actions/workflows/codeql.yml)
+[![OpenSSF Best Practices](https://img.shields.io/badge/OpenSSF_Best_Practices-in_progress-4A56C0)](docs/certification/best-practices-badge.md)
 
-The one implementation of the Socket0 vault: the envelope, the key group and its bucket,
+Vault SDK is the one implementation of the Socket0 vault: the envelope, the key group and its bucket,
 the API key format, and the binary bundle. No I/O, no globals, no ambient config — every
 input is an argument, which is what makes one build safe at the edge, in the control plane
 and on a laptop.
@@ -25,7 +28,7 @@ somebody's first relayed call, with the plaintext long gone.
 
 - **npm** — <https://www.npmjs.com/package/@socket0/vault-sdk>
 - **Source** — <https://github.com/socketzero/vault-sdk>
-- **Playground** — <https://vault.socket0.com> ([source](https://github.com/socketzero/vault-playground))
+- **Vault Playground** — <https://vault.socket0.com> ([source](https://github.com/socketzero/vault-playground))
 - **Video** — <https://youtu.be/3Z7Mkl24-x4> (71 seconds)
 
 [![Vault SDK in 71 seconds: seal secrets so your own server can't read them](https://img.youtube.com/vi/3Z7Mkl24-x4/maxresdefault.jpg)](https://youtu.be/3Z7Mkl24-x4)
@@ -36,7 +39,7 @@ somebody's first relayed call, with the plaintext long gone.
 mock of it. Web Crypto mints real X25519 groups and real API keys in the tab, `writeBundle`
 emits the bytes on the right, and `readBundle` reads them back. Nothing is uploaded.
 
-[![The playground: a vault on the left, its binary bundle on the right](https://vault.socket0.com/shots/playground.png)](https://vault.socket0.com)
+[![Vault Playground: a vault on the left, its binary bundle on the right](https://vault.socket0.com/shots/playground.png)](https://vault.socket0.com)
 
 Build a vault on the left and the bundle appears on the right with its size, its checksum
 and its decoded section table; paste a bundle instead and it projects back onto the form.
@@ -230,7 +233,7 @@ The crypto is Web Crypto (`globalThis.crypto.subtle`): no `node:crypto`, no wasm
 third-party crypto library. `@noble/post-quantum` is pinned as a **dev** dependency, as an
 independent X-Wing implementation for the tests; no shipped file imports it and CI asserts
 the tarball neither names it nor declares a runtime dependency. That is also why the same build runs at the edge, in Node and
-in a browser tab — the playground is the same `dist/` this package publishes.
+in a browser tab — Vault Playground is the same `dist/` this package publishes.
 
 `sideEffects` is `false` and the package is ESM only, so a bundler drops what a caller does
 not import. There is no `postinstall`, `install` or `prepare` script: installing this package
@@ -365,6 +368,14 @@ ever read, and does it silently; that is what the gate is for.
 
 `any`, `@ts-ignore`, `@ts-expect-error` and coverage-ignore comments are not used and must
 not be introduced to make a gate pass.
+
+## Certification and attestation
+
+What this package can prove about itself, cheapest first, and how each proof is produced:
+[docs/certification](docs/certification/README.md). Supply-chain and code-scanning checks run as
+GitHub Actions (provenance on every npm release, CodeQL, OpenSSF Scorecard, Dependabot); the
+steps a person has to do each have a guide there. Nothing here is a FIPS, Common Criteria or
+third-party audit claim, and the guides say what not to claim.
 
 ## Status
 

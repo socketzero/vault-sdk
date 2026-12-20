@@ -1,0 +1,63 @@
+name: Crypto paths
+
+# Labels a pull request `crypto-relevant` or `hygiene-only` from the files it
+# changes. It uses pull_request, never pull_request_target: it checks out and
+# reads the change but runs nothing from it, and the only text it handles is
+# file paths, which go through files and env, never into a run: line.
+# Forks and Dependabot get a read-only token, so for them the job still
+# classifies and writes the summary but skips the label step.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: crypto-paths-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  classify:
+    name: Classify changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write # add/remove the two labels
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Classify
+        id: classify
+        run: |
+          gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" -q '.[].filename' > changed.txt
+          ./scripts/classify-paths.sh < changed.txt > crypto.txt
+          if [ -s crypto.txt ]; then label=crypto-relevant; else label=hygiene-only; fi
+          echo "label=$label" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Crypto paths: \`$label\`"
+            echo
+            echo "$(wc -l < changed.txt | tr -d ' ') changed files, $(wc -l < crypto.txt | tr -d ' ') on the crypto list (\`.github/crypto-paths.txt\`)."
+            if [ -s crypto.txt ]; then
+              echo
+              echo '```'
+              cat crypto.txt
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The label is only a convenience; the summary above is the record. Skipped
+      # when the token is read-only (forks, Dependabot).
+      - name: Apply the label
+        if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+        env:
+          LABEL: ${{ steps.classify.outputs.label }}
+        run: |
+          if [ "$LABEL" = crypto-relevant ]; then other=hygiene-only; else other=crypto-relevant; fi
+          gh pr edit "$PR_NUMBER" --repo "$REPO" --add-label "$LABEL" --remove-label "$other"
