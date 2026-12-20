@@ -104,7 +104,7 @@ have a recovery key (K0). Details: [docs/surface.md](docs/surface.md).
 These are not preferences. Each fails silently if broken. The full text is in
 [docs/invariants.md](docs/invariants.md) and [docs/bundle.md](docs/bundle.md).
 
-- **Sealing needs no secret.** `seal()` takes a public key. No code path seals
+- **You seal with no secret.** `seal()` takes a public key. No code path seals
   with a private half.
 - **The associated data binds identity and is length-prefixed.** An envelope
   moved to another field or connection fails to open. Components are never
