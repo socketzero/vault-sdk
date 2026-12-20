@@ -31,7 +31,6 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -75,11 +74,16 @@ function sha256(buf) {
   return createHash("sha256").update(buf).digest("hex");
 }
 
+// Walks an extracted tarball. Entries are classified from the directory
+// listing itself (no separate stat), and a symlink is recorded as such and
+// never followed: the registry tarball is untrusted input.
 function walk(dir, root = dir, out = new Map()) {
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    if (statSync(full).isDirectory()) walk(full, root, out);
-    else out.set(relative(root, full), sha256(readFileSync(full)));
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isSymbolicLink()) out.set(relative(root, full), "symlink");
+    else if (entry.isDirectory()) walk(full, root, out);
+    else if (entry.isFile()) out.set(relative(root, full), sha256(readFileSync(full)));
+    else out.set(relative(root, full), "special");
   }
   return out;
 }
@@ -111,7 +115,9 @@ async function main() {
     );
   }
 
-  const registryUrl = `https://registry.npmjs.org/${pkg.name.replace("/", "%2f")}/${opts.version}`;
+  if (!/^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$|^[a-z0-9][a-z0-9._-]*$/.test(pkg.name))
+    fail(`package.json name ${JSON.stringify(pkg.name)} is not a valid npm package name`);
+  const registryUrl = `https://registry.npmjs.org/${encodeURIComponent(pkg.name)}/${encodeURIComponent(opts.version)}`;
   const meta = await fetchJson(registryUrl);
   const published = meta.dist?.integrity;
   if (!published?.startsWith("sha512-"))
