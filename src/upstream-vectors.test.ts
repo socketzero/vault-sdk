@@ -14,7 +14,7 @@
  * runtime behaviour fails here.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { base64Encode } from "./encoding.js";
 import { derivePublicKey, fieldAssociatedData, HKDF_INFO_ENVELOPE, open } from "./envelope.js";
 import { asPrivateKey, VaultDecryptionError } from "./types.js";
@@ -45,12 +45,13 @@ const WYCHEPROOF = "wycheproof/testvectors_v1";
 /**
  * Where the runtime (and so the SDK) answers differently from Wycheproof, on
  * purpose. Wycheproof marks a zero shared secret from a low-order public key
- * "acceptable"; the Web Crypto spec says deriveBits MUST throw on it, and the
- * SDK relies on that throw to refuse a low-order ephemeral half.
+ * "acceptable"; the Web Crypto spec says deriveBits MUST throw on it. The SDK
+ * also checks the derived secret itself, so it refuses a low-order ephemeral
+ * half on a runtime that returns the zero bytes instead.
  */
 const DIVERGENCES = {
   x25519ZeroSharedSecret:
-    "Wycheproof: acceptable, all-zero output. Web Crypto and the SDK: refused.",
+    "Wycheproof: acceptable, all-zero output. Web Crypto and the SDK (its own check): refused.",
   aesGcmIvLength:
     "Wycheproof: valid AES-GCM with IVs of 8-80 and 2056 bits. Node 22 and 25 refuse IVs under 96 bits, " +
     "Node 24 accepts them; all refuse 2056 bits. The SDK only ever uses a 96-bit IV.",
@@ -157,6 +158,54 @@ describe("Wycheproof X25519 (x25519_test.json)", () => {
       }
     }
     expect({ opened, refused }).toEqual({ opened: 487, refused: 31 });
+  });
+
+  it("refuses every zero shared secret itself, on a runtime that returns it instead of throwing", async () => {
+    // DIVERGENCES.x25519ZeroSharedSecret, from the other side: a runtime that
+    // follows Wycheproof ("acceptable") hands back the 32 zero bytes. The
+    // envelope below is keyed from exactly those bytes, so only the SDK's own
+    // check stands between it and an opened plaintext.
+    const tests = (await load()).filter((t) => t.result !== "invalid" && isZero(t.shared));
+    const aad = fieldAssociatedData(new Uint8Array(16).fill(0x5a), "wycheproof");
+    const nonce = new Uint8Array(12).fill(0x24);
+    const subtle = globalThis.crypto.subtle;
+    const deriveBits = subtle.deriveBits.bind(subtle);
+    let zeroed = 0;
+    const stub = vi
+      .spyOn(subtle, "deriveBits")
+      .mockImplementation(async (algorithm, key, length) => {
+        if (typeof algorithm === "object" && algorithm.name === "X25519") {
+          zeroed += 1;
+          return new ArrayBuffer(32);
+        }
+        return deriveBits(algorithm, key, length);
+      });
+    try {
+      for (const t of tests) {
+        const label = `tcId ${t.tcId} ${t.comment ?? ""}`;
+        const privateKey = asPrivateKey(hex(t.private));
+        const recipientPublic = await derivePublicKey(privateKey);
+        const ephemeral = hex(t.public);
+        const contentKey = await webCryptoHkdf(
+          new Uint8Array(32),
+          new Uint8Array([...ephemeral, ...recipientPublic]),
+          new TextEncoder().encode(HKDF_INFO_ENVELOPE),
+          32,
+        );
+        const sealed = await webCryptoAesGcm("encrypt", contentKey, nonce, aad, new Uint8Array(1));
+        const envelope = `x25519-hkdf-aesgcm:${base64Encode(new Uint8Array([...ephemeral, ...nonce, ...sealed]))}`;
+        const before = zeroed;
+        await expect(
+          open(envelope, privateKey, aad, { recipientPublicKey: recipientPublic }),
+          label,
+        ).rejects.toBeInstanceOf(VaultDecryptionError);
+        // The refusal came after the runtime answered, not from the runtime.
+        expect(zeroed, label).toBe(before + 1);
+      }
+    } finally {
+      stub.mockRestore();
+    }
+    expect(tests.length).toBe(31);
   });
 });
 
