@@ -51,16 +51,19 @@ Node 22 or later, or any runtime with Web Crypto. ESM only. No dependencies.
 ```ts
 import { fieldAssociatedData, generateApiKey, generateGroup, open, seal, unwrap, wrap } from "@socket0/vault-sdk";
 
-const group = await generateGroup(); // a new X25519 key pair; keep the private
-half secret const apiKey = generateApiKey("live"); // the only way to make key
-material const entry = await wrap(group.privateKey, apiKey.bytes, "tenant-1",
-"group-1"); // store this
+// A new X25519 key group. Keep the private half secret.
+const group = await generateGroup();
+// The only way to make key material.
+const apiKey = generateApiKey("live");
+// Store this bucket entry: the private half wrapped under the API key.
+const entry = await wrap(group.privateKey, apiKey.bytes, "tenant-1", "group-1");
 
-const aad = fieldAssociatedData(crypto.getRandomValues(new Uint8Array(16)),
-"password"); const envelope = await seal(new TextEncoder().encode("hunter2"),
-group.publicKey, aad); // no secret needed
+// Sealing needs only the public half.
+const aad = fieldAssociatedData(crypto.getRandomValues(new Uint8Array(16)), "password");
+const envelope = await seal(new TextEncoder().encode("hunter2"), group.publicKey, aad);
 
-const k1 = await unwrap(entry, apiKey.bytes, "tenant-1", "group-1"); // needs the API key
+// Opening needs the API key.
+const k1 = await unwrap(entry, apiKey.bytes, "tenant-1", "group-1");
 const plain = await open(envelope, k1, aad); // Uint8Array
 ```
 
