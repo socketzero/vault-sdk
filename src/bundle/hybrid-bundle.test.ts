@@ -261,6 +261,10 @@ describe("writing version 2", () => {
     expect(() => writeBundle({ ...mixed(1), ...overrides })).toThrow(RangeError);
   });
 
+  it("refuses an X-Wing group in version 3, which has version 1's group record", () => {
+    expect(() => writeBundle(mixed(3))).toThrow(/only bundle version 2 carries/);
+  });
+
   it("says which version would carry an X-Wing group", () => {
     expect(() => writeBundle(mixed(1))).toThrow(/version 2/);
   });
@@ -287,8 +291,8 @@ describe("writing version 2", () => {
   });
 
   it("refuses a version it does not implement", () => {
-    expect(() => writeBundle({ ...mixed(), header: { ...mixed().header, version: 3 } })).toThrow(
-      /bundle version must be 1 or 2, got 3/,
+    expect(() => writeBundle({ ...mixed(), header: { ...mixed().header, version: 4 } })).toThrow(
+      /bundle version must be 1, 2 or 3, got 4/,
     );
   });
 });
@@ -356,18 +360,18 @@ describe("reading version 2", () => {
     expect([...record.fieldBytes(written)]).toEqual([...plaintext]);
   });
 
-  it("refuses a version past 2, listing both it reads", () => {
+  it("refuses a version past 3, listing every version it reads", () => {
     const buffer = writeBundle(mixed());
-    viewOf(buffer).setUint16(HEADER_OFFSET.VERSION, 3, true);
+    viewOf(buffer).setUint16(HEADER_OFFSET.VERSION, 4, true);
     try {
       readBundle(buffer);
-      expect.unreachable("version 3 must be refused");
+      expect.unreachable("version 4 must be refused");
     } catch (error) {
       expect(error).toBeInstanceOf(UnsupportedBundleVersionError);
       const refusal = error as UnsupportedBundleVersionError;
-      expect(refusal.found).toBe(3);
-      expect(refusal.supported).toBe(2);
-      expect(refusal.supportedVersions).toEqual([1, 2]);
+      expect(refusal.found).toBe(4);
+      expect(refusal.supported).toBe(3);
+      expect(refusal.supportedVersions).toEqual([1, 2, 3]);
     }
   });
 });

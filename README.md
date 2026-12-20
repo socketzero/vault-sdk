@@ -75,7 +75,8 @@ implemented here ahead of it, as an opt-in; the ADR that adds them is tracked in
 [socketzero/solution#72](https://github.com/socketzero/solution/issues/72). **Nothing should
 write the hybrid format in production before that ADR is accepted**: a stored envelope or
 bundle is read for years, and this is the one format that cannot be quietly changed after the
-fact. Until then the X25519 envelope and bundle version 1 are the format.
+fact. Until then the X25519 envelope and bundle version 3 (version 1's layout with a checksum
+that covers the header) are the format.
 
 ## The surface
 
@@ -209,6 +210,26 @@ overwrites a field's arena slot with bytes of their choosing, sets `plain_len`, 
 to `1` and re-stamps a valid checksum — and the field reads back as attacker-chosen
 plaintext with no cryptography executed at all. Sealing at load is what keeps a forged
 bundle able to misroute a call but not to produce a credential.
+
+**The checksum detects corruption, and in version 3 it covers the header.** 28 bytes of
+SHA-256 at header offset 36, verified once at load by `view.verifyChecksum()`:
+
+| Version | Checksum | Group record | Written |
+|---|---|---|---|
+| 1 | `SHA-256(bytes[64..])` | X25519, public half inline | on request |
+| 2 | `SHA-256(bytes[64..])` | algorithm-named, public half in `STRS` | on request (X-Wing, opt-in) |
+| 3 | `SHA-256(bytes[0..36] \|\| SHA-256(bytes[64..]))` | as version 1 | **by default** |
+
+Versions 1 and 2 leave the header's `generation` (bytes 12–19) and `built_at` (24–31)
+uncovered and unvalidated, so a flipped bit there loads as a valid bundle; the tests pin that
+gap for them. Version 3 covers every header byte but the checksum field itself, and the body
+goes in as its own digest, so the reader still never copies the bundle. Its bytes after the
+header are identical to version 1's for the same input. The checksum is unkeyed in every
+version: it catches truncation and bit rot, not tampering.
+
+`writeBundle` stamps version 3 when `header.version` is omitted. A reader before 0.8.0 refuses
+version 3 with `UnsupportedBundleVersionError`, so upgrade every reader (relays, shards, the
+API) before any writer, or keep naming `version: 1` until they are.
 
 **The write-back cache is the transport format.** Opened plaintext is written into the slot
 its own ciphertext occupied — an envelope is always larger than its plaintext, by exactly 60
