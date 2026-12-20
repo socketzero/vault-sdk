@@ -106,7 +106,7 @@ async function buildShard(index) {
   const envelope = syntheticEnvelope(48);
 
   const header = {
-    version: 1,
+    version: layout.BUNDLE_VERSION_DEFAULT,
     generation: BigInt(index + 1),
     builtAt: BigInt(Date.now()),
   };
@@ -450,7 +450,7 @@ async function selfTest() {
   });
 
   const bytes = await writeBundleWithChecksum({
-    header: { version: 1, generation: 1n, shard, builtAt: 1n },
+    header: { version: layout.BUNDLE_VERSION_DEFAULT, generation: 1n, shard, builtAt: 1n },
     groups: [{ groupId, publicKey: pair.publicKey, generation: 0, bucket }],
     connections,
     filters: [],

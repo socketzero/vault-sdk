@@ -547,8 +547,13 @@ export interface BundleView {
 export type VisibleValue = string | number | boolean;
 
 export interface BundleHeaderInput {
-  /** 1, or 2 for a bundle that may carry X-Wing groups. Nothing else is written. */
-  readonly version: number;
+  /**
+   * 1, 2 or 3; 3 when omitted. Versions 1 and 3 carry X25519 groups only and
+   * share one layout; 3's checksum also covers the header. Version 2 carries
+   * X-Wing groups (opt-in). Nothing else is written. Name 1 only while a
+   * reader that predates 3 is still deployed.
+   */
+  readonly version?: number;
   readonly generation: bigint;
   /** Unix millis. */
   readonly builtAt: bigint;

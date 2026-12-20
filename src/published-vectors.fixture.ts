@@ -1,7 +1,8 @@
 /**
- * The generator of `vectors/vault-sdk-v1.json`: the SDK's own known-answer
+ * The generator of `vectors/vault-sdk-v2.json`: the SDK's own known-answer
  * vectors, published so another implementation of the vault formats can test
- * itself against this one.
+ * itself against this one. `vault-sdk-v1.json` is the frozen previous edition,
+ * written by this generator before bundle version 3 existed.
  *
  * Independent of the code it checks, except the version 2 bundle layout (see
  * below). Nothing here imports `envelope.ts`, `group.ts`, `api-key.ts` or
@@ -9,10 +10,13 @@
  * bare Web Crypto calls in `vectors.fixture.ts`, X-Wing is noble's derandomised
  * encapsulation (`golden-envelope.fixture.ts`), and the associated data, base64,
  * base62 and CRC-32 are written out below from the README's definitions. The
- * two bundles are the frozen 0.6.0 version 1 golden bundle and a version 2
- * bundle the SDK's writer lays out around independently computed envelopes
- * and bucket entries. That writer imports `encoding.ts` and `envelope.ts`, so
- * the v2 layout itself is not an independent vector.
+ * bundles are the frozen 0.6.0 version 1 golden bundle; the same bundle as
+ * version 3, its checksum computed here with bare Web Crypto from the README's
+ * construction (version 3 lays out its body exactly as version 1, so this one
+ * is independent too); and a version 2 bundle the SDK's writer lays out around
+ * independently computed envelopes and bucket entries. That writer imports
+ * `encoding.ts` and `envelope.ts`, so the v2 layout itself is not an
+ * independent vector.
  *
  * The expected outcome of every negative vector is declared here, not
  * observed: `published-vectors.test.ts` checks the SDK against it.
@@ -46,7 +50,9 @@ import {
   webCryptoX25519,
 } from "./vectors.fixture.js";
 
-export const PUBLISHED_VECTORS_FILE = "vault-sdk-v1.json";
+export const PUBLISHED_VECTORS_FILE = "vault-sdk-v2.json";
+/** The previous edition: frozen, still checked, never regenerated. */
+export const FROZEN_VECTORS_FILE = "vault-sdk-v1.json";
 
 const utf8 = (text: string) => new TextEncoder().encode(text);
 
@@ -482,6 +488,20 @@ export async function buildPublishedVectors() {
 
   const v2 = await versionTwoBundle(xwing.envelope, bucketEntries[1] ?? expectDefined(), groupId);
   const v1 = unb64(GOLDEN_V1_BUNDLE_BASE64);
+  const v3 = await versionThreeBundle(v1);
+  const v1Groups = GOLDEN_V1_GROUPS.map((g) => ({
+    groupId: g.groupId,
+    privateKey: g.privateKey,
+    apiKeys: [...g.apiKeys],
+  }));
+  const v1Fields = GOLDEN_V1_CONNECTIONS.flatMap((c, index) =>
+    Object.entries(GOLDEN_V1_PLAINTEXTS[index] ?? {}).map(([name, value]) => ({
+      connectionId: c.connectionId,
+      groupId: c.groupId,
+      field: name,
+      plaintext: toHex(utf8(value)),
+    })),
+  );
   const bundles = [
     {
       id: "v1-golden-0.6.0",
@@ -489,19 +509,8 @@ export async function buildPublishedVectors() {
       base64: GOLDEN_V1_BUNDLE_BASE64,
       sha256: GOLDEN_V1_BUNDLE_SHA256,
       tenantId: GOLDEN_V1_TENANT_ID,
-      groups: GOLDEN_V1_GROUPS.map((g) => ({
-        groupId: g.groupId,
-        privateKey: g.privateKey,
-        apiKeys: [...g.apiKeys],
-      })),
-      fields: GOLDEN_V1_CONNECTIONS.flatMap((c, index) =>
-        Object.entries(GOLDEN_V1_PLAINTEXTS[index] ?? {}).map(([name, value]) => ({
-          connectionId: c.connectionId,
-          groupId: c.groupId,
-          field: name,
-          plaintext: toHex(utf8(value)),
-        })),
-      ),
+      groups: v1Groups,
+      fields: v1Fields,
     },
     {
       id: "v2-xwing",
@@ -519,6 +528,15 @@ export async function buildPublishedVectors() {
         },
       ],
     },
+    {
+      id: "v3-golden-relabelled",
+      version: 3,
+      base64: b64(v3),
+      sha256: await sha256Hex(v3),
+      tenantId: GOLDEN_V1_TENANT_ID,
+      groups: v1Groups,
+      fields: v1Fields,
+    },
   ];
   const withVersion = (bytes: Uint8Array, version: number) => {
     const copy = concat(bytes);
@@ -526,20 +544,29 @@ export async function buildPublishedVectors() {
     return copy;
   };
   const invalidBundles = [
-    { id: "v1-version-3", base64: b64(withVersion(v1, 3)), error: "UnsupportedBundleVersionError" },
+    { id: "v1-version-4", base64: b64(withVersion(v1, 4)), error: "UnsupportedBundleVersionError" },
     { id: "v1-version-0", base64: b64(withVersion(v1, 0)), error: "UnsupportedBundleVersionError" },
     { id: "v1-bad-magic", base64: b64(flip(v1, 0)), error: "BundleFormatError" },
     { id: "v1-truncated-header", base64: b64(v1.subarray(0, 63)), error: "BundleFormatError" },
     { id: "v1-body-bit-flipped", base64: b64(flip(v1, v1.length - 1)), checksum: false },
     { id: "v1-checksum-bit-flipped", base64: b64(flip(v1, 36)), checksum: false },
     { id: "v2-body-bit-flipped", base64: b64(flip(v2, v2.length - 1)), checksum: false },
+    { id: "v3-body-bit-flipped", base64: b64(flip(v3, v3.length - 1)), checksum: false },
+    // Bytes 12 and 24: the generation and built_at that versions 1 and 2 leave uncovered.
+    { id: "v3-generation-bit-flipped", base64: b64(flip(v3, 12)), checksum: false },
+    { id: "v3-built-at-bit-flipped", base64: b64(flip(v3, 24)), checksum: false },
+    { id: "v3-checksum-bit-flipped", base64: b64(flip(v3, 36)), checksum: false },
+    // Same layout, so it loads; the version 1 construction cannot match a version 3 checksum.
+    { id: "v3-relabelled-version-1", base64: b64(withVersion(v3, 1)), checksum: false },
+    // A version 1 bundle relabelled 3: same layout, but its checksum is version 1's.
+    { id: "v1-relabelled-version-3", base64: b64(withVersion(v1, 3)), checksum: false },
   ];
 
   return {
     $comment:
       "Known-answer vectors for @socket0/vault-sdk. Byte strings are lowercase hex unless the key says base64; envelopes are in their '<alg>:<base64>' display form. Invalid entries name the error a conforming implementation raises; bundle entries with 'checksum: false' load but fail checksum verification. Generated by src/published-vectors.fixture.ts and checked against the SDK by src/published-vectors.test.ts.",
     format: "socket0/vault-sdk-vectors",
-    version: 1,
+    version: 2,
     covers: {
       envelopes: [
         "x25519-hkdf-aesgcm (HKDF info socket0/v1)",
@@ -547,7 +574,11 @@ export async function buildPublishedVectors() {
       ],
       apiKey: "sk0_<live|test>_<43 base62>_<6 base62 CRC-32>, key_id and wrap_key derivations",
       bucketEntry: "nonce(12) || AES-256-GCM(wrap_key, K1 private half, AAD(group_id, key_id))",
-      bundle: [1, 2],
+      bundle: [1, 2, 3],
+      bundleChecksum: {
+        "1, 2": "SHA-256(bytes[64..])[0..28]",
+        "3": "SHA-256(bytes[0..36] || SHA-256(bytes[64..]))[0..28]",
+      },
     },
     envelopes: { valid: envelopes, invalid: invalidEnvelopes },
     apiKeys: { valid: apiKeys, invalid: invalidApiKeys },
@@ -610,4 +641,20 @@ async function versionTwoBundle(
     filters: [],
   });
   return new Uint8Array(bytes);
+}
+
+/**
+ * The version 3 bundle: the frozen version 1 golden bundle with its version
+ * set to 3 and its checksum recomputed here from the README's construction.
+ * Version 3 lays out its body exactly as version 1, so no SDK code is involved.
+ */
+async function versionThreeBundle(v1: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+  const bytes = concat(v1);
+  new DataView(bytes.buffer).setUint16(8, 3, true);
+  const sha256 = async (data: Uint8Array<ArrayBuffer>) =>
+    new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+  const body = await sha256(bytes.slice(64));
+  const checksum = (await sha256(concat(bytes.subarray(0, 36), body))).subarray(0, 28);
+  bytes.set(checksum, 36);
+  return bytes;
 }

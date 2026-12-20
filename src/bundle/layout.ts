@@ -40,15 +40,34 @@ export const BUNDLE_MAGIC = "S0BUNDLE";
 export const BUNDLE_MAGIC_BYTES: Uint8Array = new Uint8Array([
   0x53, 0x30, 0x42, 0x55, 0x4e, 0x44, 0x4c, 0x45,
 ]);
-/** The default version: every group X25519, its public half inline. */
+/** The first version: every group X25519, its public half inline. */
 export const BUNDLE_VERSION = 1;
 /**
  * The version whose group records name their algorithm, so a bundle can carry
- * X-Wing groups. Opt-in: a writer stamps it only when asked to.
+ * X-Wing groups. Its checksum, like version 1's, covers only the body.
  */
 export const BUNDLE_VERSION_HYBRID = 2;
+/**
+ * Version 1's layout — X25519 groups, public half inline — with a checksum
+ * that covers the header as well as the body (see `CHECKSUM_BYTES`). What a
+ * writer emits by default. For the same input its bytes after the header are
+ * identical to version 1's.
+ *
+ * It does not take version 2's group record: that record is the hybrid
+ * format, gated on the catalog ADR (socketzero/solution#72), and a default
+ * must not write it.
+ */
+export const BUNDLE_VERSION_HEADER_CHECKSUM = 3;
+/** The version a writer stamps when the caller names none. */
+export const BUNDLE_VERSION_DEFAULT = BUNDLE_VERSION_HEADER_CHECKSUM;
 /** Every version this build reads and writes. Anything else is refused. */
-export const BUNDLE_VERSIONS: readonly number[] = [BUNDLE_VERSION, BUNDLE_VERSION_HYBRID];
+export const BUNDLE_VERSIONS: readonly number[] = [
+  BUNDLE_VERSION,
+  BUNDLE_VERSION_HYBRID,
+  BUNDLE_VERSION_HEADER_CHECKSUM,
+];
+/** The newest version this build implements. */
+export const BUNDLE_VERSION_LATEST = BUNDLE_VERSION_HEADER_CHECKSUM;
 /** Fixed. */
 export const HEADER_BYTES = 64;
 
@@ -61,10 +80,19 @@ export const HEADER_OFFSET = {
   RESERVED: 20, // uint32, reserved; must be zero
   BUILT_AT: 24, // uint64, unix millis, advisory only
   SECTIONS: 32, // uint32, count of section-table descriptors
-  CHECKSUM: 36, // 28 bytes, over everything after the header
+  CHECKSUM: 36, // 28 bytes; what it covers depends on the version, see below
 } as const;
 
-/** 28 bytes: SHA-256 over everything after the header, truncated. */
+/**
+ * 28 bytes, a truncated SHA-256.
+ *
+ * - Versions 1 and 2: `SHA-256(bytes[64..])`, the body only. The header's
+ *   `generation` and `built_at` are covered by nothing.
+ * - Version 3: `SHA-256(bytes[0..36] || SHA-256(bytes[64..]))`. Every header
+ *   byte before the checksum field is covered; the field itself is not. The
+ *   body is digested where it lies and the header joins a 32-byte digest, so
+ *   the reader still never copies the bundle.
+ */
 export const CHECKSUM_BYTES = 28;
 /**
  * The digest the checksum truncates. It detects truncation and corruption and
@@ -73,6 +101,18 @@ export const CHECKSUM_BYTES = 28;
  * because a write-back deliberately invalidates it.
  */
 export const CHECKSUM_ALGORITHM = "SHA-256";
+/** Whether a version's checksum covers `bytes[0..36]` as well as the body. */
+export function checksumCoversHeader(version: number): boolean {
+  return version >= BUNDLE_VERSION_HEADER_CHECKSUM;
+}
+
+/**
+ * Whether a version's group records hold the public half inline (`GRUP_OFFSET`,
+ * X25519 only) rather than in STRS (`GRUP_V2_OFFSET`). Only version 2 does not.
+ */
+export function groupKeysInline(version: number): boolean {
+  return version !== BUNDLE_VERSION_HYBRID;
+}
 /** Four reserved header bytes. Must be zero. */
 export const HEADER_RESERVED_BYTES = 4;
 

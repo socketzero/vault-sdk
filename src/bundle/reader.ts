@@ -56,16 +56,16 @@ import {
   UnsupportedBundleVersionError,
   type VisibleValue,
 } from "../types.js";
+import { bundleChecksum } from "./checksum.js";
 import {
   BUCKET_ENTRY_BYTES,
   BUCKET_ENTRY_OFFSET,
   BUNDLE_MAGIC,
   BUNDLE_MAGIC_BYTES,
-  BUNDLE_VERSION_HYBRID,
+  BUNDLE_VERSION_LATEST,
   BUNDLE_VERSIONS,
   bucketEntryOffset,
   bucketOf,
-  CHECKSUM_ALGORITHM,
   CHECKSUM_BYTES,
   CONN_MAX_FIELDS,
   CONN_OFFSET,
@@ -83,6 +83,7 @@ import {
   GRUP_V2_KEY_RESERVED_BYTES,
   GRUP_V2_OFFSET,
   groupAlgorithmOf,
+  groupKeysInline,
   groupPublicKeyBytes,
   grupRecordOffset,
   HEADER_BYTES,
@@ -408,7 +409,7 @@ export function readBundle(buffer: Uint8Array | ArrayBuffer): BundleView {
   const groupCount = grup.count;
 
   assertEntirelySealed(bytes, view, conn, grup);
-  const keysInArena = header.version === BUNDLE_VERSION_HYBRID;
+  const keysInArena = !groupKeysInline(header.version);
   if (keysInArena) assertGroupKeys(bytes, view, grup, strs);
   assertMutableSlotsIsolated(bytes, view, conn, grup, filt, strs, keysInArena);
 
@@ -714,7 +715,7 @@ export function readBundle(buffer: Uint8Array | ArrayBuffer): BundleView {
       groupId: () => formatUuid(groupIdBytes()),
       // Branded in place, never copied: `asPublicKey` only asserts the length,
       // and the slice is exactly the group's public half where it lies — inline
-      // in version 1, in STRS in version 2, where `assertGroupKeys` has already
+      // in versions 1 and 3, in STRS in version 2, where `assertGroupKeys` has already
       // checked the region and the length at load.
       publicKey: () =>
         asPublicKey(
@@ -843,7 +844,7 @@ export function readBundle(buffer: Uint8Array | ArrayBuffer): BundleView {
     // design, so a second computation would report a bundle as corrupt for
     // having done exactly what it is there to do.
     verifyChecksum: () => {
-      checksumVerification ??= verifyChecksum(bytes);
+      checksumVerification ??= verifyChecksum(bytes, header.version);
       return checksumVerification;
     },
 
@@ -877,7 +878,7 @@ function readHeader(bytes: Uint8Array, view: DataView): BundleHeader {
   // partial understanding of a security artifact is worse than none.
   const version = view.getUint16(HEADER_OFFSET.VERSION, true);
   if (!BUNDLE_VERSIONS.includes(version)) {
-    throw new UnsupportedBundleVersionError(version, BUNDLE_VERSION_HYBRID, BUNDLE_VERSIONS);
+    throw new UnsupportedBundleVersionError(version, BUNDLE_VERSION_LATEST, BUNDLE_VERSIONS);
   }
 
   const flags = view.getUint16(HEADER_OFFSET.FLAGS, true);
@@ -1319,15 +1320,15 @@ function indexSlots(indx: SectionEntry): number {
 }
 
 /**
- * SHA-256 over everything after the header, truncated to 28 bytes.
+ * The version's checksum (see `CHECKSUM_BYTES` in `layout.ts`) against the
+ * stored one: the body only for versions 1 and 2, the header too for 3.
  *
  * The comparison is constant-time out of habit rather than necessity: the digest
  * is unkeyed and public, so this detects truncation and corruption and is not an
  * authenticity control.
  */
-async function verifyChecksum(bytes: Uint8Array): Promise<boolean> {
-  const digest = await crypto.subtle.digest(CHECKSUM_ALGORITHM, unshared(bytes, HEADER_BYTES));
-  const found = new Uint8Array(digest, 0, CHECKSUM_BYTES);
+async function verifyChecksum(bytes: Uint8Array, version: number): Promise<boolean> {
+  const found = await bundleChecksum(unshared(bytes), version);
   const stored = bytes.subarray(HEADER_OFFSET.CHECKSUM, HEADER_OFFSET.CHECKSUM + CHECKSUM_BYTES);
   return timingSafeEqual(found, stored);
 }
@@ -1352,18 +1353,18 @@ function tryParseUuid(connectionId: string): Uint8Array | undefined {
 }
 
 /**
- * The bundle from `from` onwards, as a region Web Crypto will accept.
+ * The bundle, as a region Web Crypto will accept.
  *
  * Web Crypto refuses a `SharedArrayBuffer`, and so does this: the buffer is
  * mutated in place by every write-back, and a digest over bytes another thread
  * can change underneath it would mean nothing anyway.
  */
-function unshared(bytes: Uint8Array, from: number): Uint8Array<ArrayBuffer> {
+function unshared(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
   const { buffer } = bytes;
   if (!(buffer instanceof ArrayBuffer)) {
     throw new BundleFormatError("a bundle cannot be read from a SharedArrayBuffer");
   }
-  return new Uint8Array(buffer, bytes.byteOffset + from, bytes.byteLength - from);
+  return new Uint8Array(buffer, bytes.byteOffset, bytes.byteLength);
 }
 
 /**

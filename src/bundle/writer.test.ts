@@ -14,7 +14,12 @@ import type {
   PublicKey,
   SealedEnvelope,
 } from "../types.js";
-import { asPublicKey, BundleCapacityError, SEAL_ALGORITHM } from "../types.js";
+import {
+  asPublicKey,
+  BundleCapacityError,
+  SEAL_ALGORITHM,
+  UnsupportedBundleVersionError,
+} from "../types.js";
 import {
   BUCKET_ENTRY_BYTES,
   BUCKET_ENTRY_OFFSET,
@@ -301,11 +306,11 @@ describe("the header", () => {
   });
 
   it("refuses to stamp a version it does not implement", () => {
-    // Two layouts, two numbers. Any other would let the writer emit a bundle no
-    // reader accepts, and the mismatch would only surface as a refusal at load
-    // on some other machine.
-    expect(() => writeBundle(bundle({ header: { ...bundle().header, version: 3 } }))).toThrow(
-      /bundle version must be 1 or 2/,
+    // Three versions, three numbers. Any other would let the writer emit a
+    // bundle no reader accepts, and the mismatch would only surface as a refusal
+    // at load on some other machine.
+    expect(() => writeBundle(bundle({ header: { ...bundle().header, version: 4 } }))).toThrow(
+      /bundle version must be 1, 2 or 3/,
     );
     expect(() => writeBundle(bundle({ header: { ...bundle().header, version: 0 } }))).toThrow(
       RangeError,
@@ -954,6 +959,64 @@ describe("the checksum", () => {
     ],
   ])("refuses a buffer too short to hold a header in %s", async (_label, act) => {
     await expect(act(bytes(HEADER_BYTES - 1, 0))).rejects.toThrow(RangeError);
+  });
+});
+
+describe("the version 3 checksum", () => {
+  const v3 = (): BundleInput => bundle({ header: { ...bundle().header, version: 3 } });
+
+  async function sha256(data: Uint8Array): Promise<Uint8Array> {
+    return new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", new Uint8Array(data)));
+  }
+
+  it("is SHA-256(header[0..36] || SHA-256(body)), truncated to 28 bytes", async () => {
+    const buffer = writeBundle(v3());
+    const inner = await sha256(buffer.subarray(HEADER_BYTES));
+    const outer = new Uint8Array(HEADER_OFFSET.CHECKSUM + inner.byteLength);
+    outer.set(buffer.subarray(0, HEADER_OFFSET.CHECKSUM));
+    outer.set(inner, HEADER_OFFSET.CHECKSUM);
+    const expected = (await sha256(outer)).slice(0, CHECKSUM_BYTES);
+    expect([...(await computeChecksum(buffer))]).toEqual([...expected]);
+  });
+
+  it.each([
+    ["generation", HEADER_OFFSET.GENERATION],
+    ["built_at", HEADER_OFFSET.BUILT_AT],
+    ["version", HEADER_OFFSET.VERSION],
+    ["section count", HEADER_OFFSET.SECTIONS],
+  ])("changes when the header's %s changes", async (_label, offset) => {
+    const buffer = writeBundle(v3());
+    const before = await computeChecksum(buffer);
+    buffer[offset] = (buffer[offset] ?? 0) ^ 0x01;
+    expect([...(await computeChecksum(buffer))]).not.toEqual([...before]);
+  });
+
+  it("does not cover its own field, so stamping it does not invalidate it", async () => {
+    const buffer = await writeBundleWithChecksum(v3());
+    const stamped = buffer.subarray(
+      HEADER_OFFSET.CHECKSUM,
+      HEADER_OFFSET.CHECKSUM + CHECKSUM_BYTES,
+    );
+    expect([...(await computeChecksum(buffer))]).toEqual([...stamped]);
+  });
+
+  it("lays out the body exactly as version 1 does: only the header differs", () => {
+    const one = writeBundle(bundle());
+    const three = writeBundle(v3());
+    expect([...three.subarray(HEADER_BYTES)]).toEqual([...one.subarray(HEADER_BYTES)]);
+    expect(viewOf(three).getUint16(HEADER_OFFSET.VERSION, true)).toBe(3);
+  });
+
+  it.each([0, 4, 9])("refuses to compute a checksum for version %s", async (version) => {
+    const buffer = writeBundle(v3());
+    viewOf(buffer).setUint16(HEADER_OFFSET.VERSION, version, true);
+    await expect(computeChecksum(buffer)).rejects.toBeInstanceOf(UnsupportedBundleVersionError);
+  });
+
+  it("is what the writer emits when no version is given", async () => {
+    const { version: _omitted, ...header } = v3().header;
+    const buffer = writeBundle(bundle({ header }));
+    expect(viewOf(buffer).getUint16(HEADER_OFFSET.VERSION, true)).toBe(3);
   });
 });
 
