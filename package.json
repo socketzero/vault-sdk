@@ -52,13 +52,13 @@
     "bench": "npm run build && node bench/bundle-bench.mjs"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.11",
-    "@noble/post-quantum": "0.7.1",
-    "@types/node": "26.4.0",
-    "@vitest/coverage-v8": "4.1.11",
+    "@biomejs/biome": "2.6.11",
+    "@noble/post-quantum": "0.8.0",
+    "@types/node": "26.6.12",
+    "@vitest/coverage-v8": "5.1.2",
     "fast-check": "4.5.3",
     "typescript": "7.0.2",
-    "vitest": "4.1.11"
+    "vitest": "5.1.2"
   },
   "bin": {
     "s0bundle": "./bin/s0bundle.js"
