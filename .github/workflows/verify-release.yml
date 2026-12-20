@@ -148,10 +148,10 @@ jobs:
           mkdir registry && cd registry
           npm pack "${PACKAGE}@${VERSION}" --json > pack.json
           tarball=$(node -p "require('./pack.json')[0].filename")
-          gh attestation verify "$tarball" -R "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER"
-          gh attestation verify "$tarball" -R "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER" \
+          gh attestation verify "$tarball" -R "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER" --source-ref refs/heads/main --deny-self-hosted-runners
+          gh attestation verify "$tarball" -R "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER" --source-ref refs/heads/main --deny-self-hosted-runners \
             --predicate-type https://cyclonedx.org/bom
-          gh attestation verify "$tarball" -R "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER" \
+          gh attestation verify "$tarball" -R "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER" --source-ref refs/heads/main --deny-self-hosted-runners \
             --predicate-type https://spdx.dev/Document/v2.3
 
       - name: Reproducibility (rebuild the tag, compare with the registry)
