@@ -150,7 +150,7 @@ jobs:
           fi
           echo "node_major=${node_major}" >> "$GITHUB_OUTPUT"
           echo "npm=${npm_spec}" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ steps.toolchain.outputs.node_major }}
       - name: Use the same npm as the publish job
