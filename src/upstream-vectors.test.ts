@@ -266,13 +266,15 @@ describe("Wycheproof AES-256-GCM (aes_gcm_test.json)", () => {
 });
 
 const mlKem = await nativeMlKemAvailable();
-// CI sets this on Node 24, where ML-KEM-768 must be present: a skip there
-// would turn the ML-KEM suites into a silent pass.
-const requireMlKem = process.env["VAULT_SDK_REQUIRE_NATIVE_XWING"] === "1";
+// Node 24 and later ship ML-KEM-768, and CI sets the flag on Node 24: there a
+// missing algorithm must fail rather than turn the ML-KEM suites into a skip.
+// The check always runs, so CI's "nothing skipped on Node 24" assertion holds.
+const nodeMajor = Number(process.versions.node.split(".")[0]);
+const requireMlKem = nodeMajor >= 24 || process.env["VAULT_SDK_REQUIRE_NATIVE_XWING"] === "1";
 
 describe("ML-KEM-768 on this runtime", () => {
-  it.runIf(requireMlKem)("is available where CI requires it", () => {
-    expect(mlKem).toBe(true);
+  it("is available wherever it is required (Node 24+)", () => {
+    expect(mlKem || !requireMlKem).toBe(true);
   });
 });
 
