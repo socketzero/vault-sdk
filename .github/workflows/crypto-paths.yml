@@ -51,8 +51,11 @@ jobs:
           test "$(git rev-parse refs/remotes/pr/head)" = "$HEAD_SHA"
           # --no-renames: a rename is a delete plus an add, so moving a crypto file
           # out of a listed path still lists its old path.
-          git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA" > changed.txt
-          ./scripts/classify-paths.sh < changed.txt > crypto.txt
+          # -z and core.quotePath=false: raw, NUL-separated names, so no quoting
+          # or newline in a file name can slip past the globs.
+          git -c core.quotePath=false diff --name-only -z --no-renames "$BASE_SHA...$HEAD_SHA" > changed.z
+          ./scripts/classify-paths.sh -z < changed.z > crypto.txt
+          tr '\0' '\n' < changed.z > changed.txt
           if [ -s crypto.txt ]; then label=crypto-relevant; else label=hygiene-only; fi
           echo "label=$label" >> "$GITHUB_OUTPUT"
           {
