@@ -1,0 +1,103 @@
+name: Vectors watch
+
+# Weekly: have the third-party test vectors this repo vendors, or the X-Wing
+# draft its envelope follows, moved upstream? If so, open (or refresh) one
+# issue. It never changes the repo: re-vendoring is a reviewed PR.
+#
+# Triggers carry no attacker-controlled text and no run: step interpolates
+# github.event.*. What it fetches is only hashed or matched against a strict
+# pattern before it reaches the issue body.
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: vectors-watch
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  watch:
+    name: Compare vendored vectors and the X-Wing draft with upstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare with upstream
+        id: compare
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/report.md"
+          : > "$report"
+          moved=0
+
+          # Every vendored file: is upstream's copy on its default branch still
+          # byte-identical to the one pinned in SOURCES.json?
+          while IFS=$'\t' read -r repo branch commit path url sha; do
+            upstream_path="${url#https://raw.githubusercontent.com/$repo/$commit/}"
+            head=$(gh api "repos/$repo/commits/$branch" --jq .sha)
+            [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { echo "bad head sha for $repo"; exit 1; }
+            current=$(curl -sfL "https://raw.githubusercontent.com/$repo/$head/$upstream_path" | sha256sum | cut -d' ' -f1)
+            if [[ "$current" != "$sha" ]]; then
+              moved=1
+              echo "- \`vectors/$path\`: changed upstream. Pinned \`$repo@${commit:0:12}\`, now \`${head:0:12}\` ([diff](https://github.com/$repo/compare/$commit...$head))." >> "$report"
+            fi
+          done < <(jq -r '.sources[] | . as $s | .files[] | [($s.repository | sub("^https://github.com/"; "")), $s.branch, $s.commit, .path, .url, .sha256] | @tsv' vectors/SOURCES.json)
+
+          # The X-Wing draft: the revision the official vectors were copied from
+          # against the latest on the datatracker, plus adoption or an RFC.
+          pinned=$(grep -oE 'draft-connolly-cfrg-xwing-kem-[0-9]+' src/xwing-vectors.fixture.ts | head -1)
+          pinned_rev="${pinned##*-}"
+          doc=$(curl -sf "https://datatracker.ietf.org/api/v1/doc/document/draft-connolly-cfrg-xwing-kem/?format=json")
+          latest_rev=$(jq -r .rev <<<"$doc")
+          rfc=$(jq -r '.rfc_number // empty' <<<"$doc")
+          [[ "$latest_rev" =~ ^[0-9]{2}$ ]] || { echo "unexpected datatracker rev"; exit 1; }
+          if [[ "$latest_rev" != "$pinned_rev" ]]; then
+            moved=1
+            echo "- X-Wing: \`src/xwing-vectors.fixture.ts\` follows \`-$pinned_rev\`, the datatracker has \`-$latest_rev\` ([diff](https://author-tools.ietf.org/iddiff?url1=draft-connolly-cfrg-xwing-kem-$pinned_rev&url2=draft-connolly-cfrg-xwing-kem-$latest_rev)). Re-check Appendix C vectors." >> "$report"
+          fi
+          if [[ -n "$rfc" ]]; then
+            [[ "$rfc" =~ ^[0-9]+$ ]] || { echo "unexpected rfc number"; exit 1; }
+            moved=1
+            echo "- X-Wing is now RFC $rfc: move the fixture to the RFC's vectors." >> "$report"
+          fi
+          adopted=$(curl -s -o /dev/null -w '%{http_code}' "https://datatracker.ietf.org/api/v1/doc/document/draft-irtf-cfrg-xwing-kem/?format=json")
+          if [[ "$adopted" == "200" ]]; then
+            moved=1
+            echo "- X-Wing was adopted as \`draft-irtf-cfrg-xwing-kem\`: track that name instead." >> "$report"
+          fi
+
+          echo "moved=$moved" >> "$GITHUB_OUTPUT"
+          cat "$report"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Open or refresh the issue
+        if: steps.compare.outputs.moved == '1'
+        run: |
+          set -euo pipefail
+          title="Upstream test vectors moved"
+          {
+            echo "The weekly vectors watch found upstream changes. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo
+            cat "$RUNNER_TEMP/report.md"
+            echo
+            echo "To re-vendor: follow \`vectors/README.md\` (download at the new commit, update \`vectors/SOURCES.json\`, run \`npm run check\`). A vector that now fails is a finding, not a test to edit."
+          } > "$RUNNER_TEMP/body.md"
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -1)
+          if [[ -n "$existing" ]]; then
+            gh issue edit "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/body.md"
+            echo "refreshed #$existing"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
