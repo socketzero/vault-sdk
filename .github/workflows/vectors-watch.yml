@@ -43,9 +43,19 @@ jobs:
           # byte-identical to the one pinned in SOURCES.json?
           while IFS=$'\t' read -r repo branch commit path url sha; do
             upstream_path="${url#https://raw.githubusercontent.com/$repo/$commit/}"
-            head=$(gh api "repos/$repo/commits/$branch" --jq .sha)
-            [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { echo "bad head sha for $repo"; exit 1; }
-            current=$(curl -sfL "https://raw.githubusercontent.com/$repo/$head/$upstream_path" | sha256sum | cut -d' ' -f1)
+            # A failed lookup or a deleted upstream file is reported as moved,
+            # not left as a red scheduled run that nobody is notified about.
+            head=$(gh api "repos/$repo/commits/$branch" --jq .sha) || head=""
+            if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+              moved=1
+              echo "- \`vectors/$path\`: could not read the head of \`$repo@$branch\`." >> "$report"
+              continue
+            fi
+            if ! current=$(set -o pipefail; curl -sfL "https://raw.githubusercontent.com/$repo/$head/$upstream_path" | sha256sum | cut -d' ' -f1); then
+              moved=1
+              echo "- \`vectors/$path\`: missing upstream at \`${head:0:12}\` (renamed or removed)." >> "$report"
+              continue
+            fi
             if [[ "$current" != "$sha" ]]; then
               moved=1
               echo "- \`vectors/$path\`: changed upstream. Pinned \`$repo@${commit:0:12}\`, now \`${head:0:12}\` ([diff](https://github.com/$repo/compare/$commit...$head))." >> "$report"

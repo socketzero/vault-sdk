@@ -20,8 +20,12 @@ names the error a conforming implementation raises (`VaultDecryptionError`,
 API key parse `reason`); a bundle with `"checksum": false` loads but fails
 checksum verification.
 
-`src/published-vectors.fixture.ts` generates the file without using the SDK's
-envelope, group, API key or encoding code, and `src/published-vectors.test.ts`
+`src/published-vectors.fixture.ts` computes every envelope, bucket entry and API
+key without importing the SDK's envelope, group, API key or encoding code. The
+one exception is the version 2 bundle: it is laid out by the SDK's own
+`bundle/writer.ts` (which uses `encoding.ts`) around those independent values,
+so a layout bug shared by the writer and the reader would not show up there.
+`src/published-vectors.test.ts`
 checks that the file is exactly the generator's output and that the SDK agrees
 with every entry. To regenerate after a deliberate format change:
 

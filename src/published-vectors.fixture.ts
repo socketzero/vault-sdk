@@ -3,14 +3,16 @@
  * vectors, published so another implementation of the vault formats can test
  * itself against this one.
  *
- * Independent of the code it checks. Nothing here imports `envelope.ts`,
- * `group.ts`, `api-key.ts` or `encoding.ts`: X25519, HKDF and AES-GCM are the
+ * Independent of the code it checks, except the version 2 bundle layout (see
+ * below). Nothing here imports `envelope.ts`, `group.ts`, `api-key.ts` or
+ * `encoding.ts` directly: X25519, HKDF and AES-GCM are the
  * bare Web Crypto calls in `vectors.fixture.ts`, X-Wing is noble's derandomised
  * encapsulation (`golden-envelope.fixture.ts`), and the associated data, base64,
  * base62 and CRC-32 are written out below from the README's definitions. The
  * two bundles are the frozen 0.6.0 version 1 golden bundle and a version 2
  * bundle the SDK's writer lays out around independently computed envelopes
- * and bucket entries.
+ * and bucket entries. That writer imports `encoding.ts` and `envelope.ts`, so
+ * the v2 layout itself is not an independent vector.
  *
  * The expected outcome of every negative vector is declared here, not
  * observed: `published-vectors.test.ts` checks the SDK against it.
