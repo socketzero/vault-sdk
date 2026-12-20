@@ -4,8 +4,8 @@
  *
  * Emits, in order: the 64-byte header, the section table, INDX, CONN, GRUP with
  * its nested buckets, FILT, and the STRS arena holding every variable-length
- * value exactly once. The checksum is written last, over everything after the
- * header.
+ * value exactly once. The checksum is written last: over everything after the
+ * header in versions 1 and 2, over the header as well in version 3.
  *
  * Every offset comes from `./layout`, which is the document this module and the
  * reader both implement. There is no literal offset below.
@@ -29,16 +29,18 @@ import {
   SEAL_ALGORITHM,
   SEAL_ALGORITHMS,
 } from "../types.js";
+import { bundleChecksum } from "./checksum.js";
 import {
   BUCKET_ENTRY_BYTES,
   BUCKET_ENTRY_OFFSET,
   BUNDLE_MAGIC_BYTES,
   BUNDLE_VERSION,
+  BUNDLE_VERSION_DEFAULT,
+  BUNDLE_VERSION_HEADER_CHECKSUM,
   BUNDLE_VERSION_HYBRID,
   BUNDLE_VERSIONS,
   bucketEntryOffset,
   bucketOf,
-  CHECKSUM_ALGORITHM,
   CHECKSUM_BYTES,
   CONN_MAX_FIELDS,
   CONN_OFFSET,
@@ -54,6 +56,7 @@ import {
   GRUP_V2_KEY_RESERVED_BYTES,
   GRUP_V2_OFFSET,
   groupAlgorithmCode,
+  groupKeysInline,
   groupPublicKeyBytes,
   grupRecordOffset,
   HEADER_BYTES,
@@ -259,7 +262,7 @@ interface PlannedFilter {
 }
 
 interface Plan {
-  readonly header: BundleHeaderInput;
+  readonly header: Required<BundleHeaderInput>;
   readonly slots: number;
   readonly sections: readonly PlannedSection[];
   readonly indexOffset: number;
@@ -281,7 +284,7 @@ interface Plan {
  * relocating afterwards.
  */
 function planBundle(input: BundleInput): Plan {
-  assertHeader(input.header);
+  const header = resolveHeader(input.header);
 
   const slots = indexSlotCount(input.connections.length);
   const groupIndices = indexGroups(input.groups);
@@ -298,7 +301,7 @@ function planBundle(input: BundleInput): Plan {
 
   const arena = createArena(filtOffset + filtLength);
   const filters = planFilters(input.filters, arena);
-  const groups = planGroups(input.groups, input.header.version, grupOffset, arena);
+  const groups = planGroups(input.groups, header.version, grupOffset, arena);
   const connections = planConnections(input, connOffset, groupIndices, groups, arena);
 
   const totalBytes = arena.base + arena.cursor;
@@ -309,7 +312,7 @@ function planBundle(input: BundleInput): Plan {
   }
 
   return {
-    header: input.header,
+    header,
     slots,
     sections: [
       { kind: SECTION_KIND.INDX, offset: indexOffset, length: indexLength, count: slots },
@@ -388,7 +391,7 @@ function planGroups(
     const algorithm = groupAlgorithm(group, version);
     // Version 2 places the public half first, interned: it is read back to
     // callers and never written, so it belongs with the immutable values.
-    const publicOffset = version === BUNDLE_VERSION ? 0 : arenaIntern(arena, group.publicKey);
+    const publicOffset = groupKeysInline(version) ? 0 : arenaIntern(arena, group.publicKey);
     const bucket = planBucket(group, arena);
     const privateKeyLength = widestWrapped(bucket);
     planned.push({
@@ -419,7 +422,7 @@ function planGroups(
 
 /**
  * The algorithm a group's public half names, and whether this version can
- * carry it. Version 1 has 32 inline bytes and no algorithm field, so an X-Wing
+ * carry it. Versions 1 and 3 have 32 inline bytes and no algorithm field, so an X-Wing
  * group is refused there rather than truncated or reinterpreted.
  */
 function groupAlgorithm(group: KeyGroup, version: number): SealAlgorithm {
@@ -430,7 +433,7 @@ function groupAlgorithm(group: KeyGroup, version: number): SealAlgorithm {
       `key group ${group.groupId} public key must be ${groupPublicKeyBytes(SEAL_ALGORITHM)} (X25519) or ${groupPublicKeyBytes(HYBRID_SEAL_ALGORITHM)} (X-Wing) bytes, got ${length}`,
     );
   }
-  if (version === BUNDLE_VERSION && algorithm !== SEAL_ALGORITHM) {
+  if (groupKeysInline(version) && algorithm !== SEAL_ALGORITHM) {
     throw new RangeError(
       `key group ${group.groupId} is ${algorithm}, which only bundle version ${BUNDLE_VERSION_HYBRID} carries`,
     );
@@ -748,16 +751,22 @@ function encodeExpiresAt(connection: ConnectionInput): bigint {
 // Input validation
 // ---------------------------------------------------------------------------
 
-function assertHeader(header: BundleHeaderInput): void {
-  // The writer implements two layouts and stamps the one it was asked for.
+/**
+ * The header to stamp: the caller's, with `BUNDLE_VERSION_DEFAULT` when it
+ * names no version.
+ */
+function resolveHeader(header: BundleHeaderInput): Required<BundleHeaderInput> {
+  const version = header.version ?? BUNDLE_VERSION_DEFAULT;
+  // The writer implements three versions and stamps the one it was asked for.
   // Any other number would be a bundle no reader accepts.
-  if (!BUNDLE_VERSIONS.includes(header.version)) {
+  if (!BUNDLE_VERSIONS.includes(version)) {
     throw new RangeError(
-      `bundle version must be ${BUNDLE_VERSION} or ${BUNDLE_VERSION_HYBRID}, got ${header.version}`,
+      `bundle version must be ${BUNDLE_VERSION}, ${BUNDLE_VERSION_HYBRID} or ${BUNDLE_VERSION_HEADER_CHECKSUM}, got ${version}`,
     );
   }
   assertUint64("generation", header.generation);
   assertUint64("built_at", header.builtAt);
+  return { version, generation: header.generation, builtAt: header.builtAt };
 }
 
 function assertUint64(name: string, value: bigint): void {
@@ -888,7 +897,7 @@ function emitGroups(buffer: Uint8Array, view: DataView, plan: Plan): void {
   plan.groups.forEach((group, index) => {
     const at = grupRecordOffset(plan.grupOffset, index);
     buffer.set(group.id, at + GRUP_OFFSET.GROUP_ID);
-    if (plan.header.version === BUNDLE_VERSION) {
+    if (groupKeysInline(plan.header.version)) {
       buffer.set(group.publicKey, at + GRUP_OFFSET.PUBLIC_KEY);
     } else {
       emitGroupKey(buffer, view, at, group);
@@ -955,7 +964,7 @@ function emitArena(buffer: Uint8Array, plan: Plan): void {
  *   address, or when the bundle would exceed `BUNDLE_MAX_BYTES`.
  * @throws {RangeError} on a malformed input: a connection naming a group that is
  *   not in `groups`, an envelope whose algorithm is not its group's, an X-Wing
- *   group in a version 1 bundle, or a filter index out of range.
+ *   group in a version 1 or 3 bundle, or a filter index out of range.
  * @throws {BundleFormatError} propagated from `parseUuid`, when a connection id
  *   is not a canonical lowercase UUID.
  */
@@ -974,18 +983,19 @@ export function measureBundle(input: BundleInput): number {
 }
 
 /**
- * Compute the 28-byte checksum over everything after the header.
+ * Compute the 28-byte checksum under the construction of the version the
+ * buffer's header names: the body only for versions 1 and 2, the header as
+ * well for version 3 (see `CHECKSUM_BYTES` in `layout.ts`).
  *
  * @param buffer the whole bundle, header included.
  */
 export async function computeChecksum(buffer: Uint8Array): Promise<Uint8Array> {
   assertHeaderPresent(buffer);
-  const digest = await globalThis.crypto.subtle.digest(
-    CHECKSUM_ALGORITHM,
-    digestSource(buffer.subarray(HEADER_BYTES)),
+  const version = new DataView(buffer.buffer, buffer.byteOffset, HEADER_BYTES).getUint16(
+    HEADER_OFFSET.VERSION,
+    true,
   );
-  // Truncated rather than a different digest: 224 bits is what the header holds.
-  return new Uint8Array(digest).slice(0, CHECKSUM_BYTES);
+  return bundleChecksum(digestSource(buffer), version);
 }
 
 /**

@@ -17,7 +17,7 @@ import fc from "fast-check";
 import { beforeAll, describe, expect, it } from "vitest";
 import { parseApiKey } from "./api-key.js";
 import { GOLDEN_V1_BUNDLE_BASE64 } from "./bundle/golden-bundle.fixture.js";
-import { HEADER_OFFSET } from "./bundle/layout.js";
+import { HEADER_BYTES, HEADER_OFFSET } from "./bundle/layout.js";
 import { readBundle } from "./bundle/reader.js";
 import { writeBundle, writeBundleWithChecksum } from "./bundle/writer.js";
 import { base64Decode, base64Encode } from "./encoding.js";
@@ -338,6 +338,7 @@ describe("bundles", () => {
 
   let v1: Uint8Array;
   let v2: Uint8Array;
+  let v3: Uint8Array;
   beforeAll(async () => {
     v1 = base64Decode(GOLDEN_V1_BUNDLE_BASE64);
     const tenant = "tnt_properties";
@@ -351,8 +352,7 @@ describe("bundles", () => {
       fieldAssociatedData(new Uint8Array(16), "token"),
       { kem: nobleHybridKem },
     );
-    v2 = await writeBundleWithChecksum({
-      header: { version: 2, generation: 7n, builtAt: 1766000000000n },
+    const body = {
       groups: [
         {
           groupId,
@@ -371,6 +371,40 @@ describe("bundles", () => {
         },
       ],
       filters: [],
+    };
+    v2 = await writeBundleWithChecksum({
+      header: { version: 2, generation: 7n, builtAt: 1766000000000n },
+      ...body,
+    });
+    // Version 3 carries X25519 groups only. No version given: the writer's
+    // default, which is 3.
+    const x25519 = await generateKeyPair();
+    v3 = await writeBundleWithChecksum({
+      header: { generation: 7n, builtAt: 1766000000000n },
+      groups: [
+        {
+          groupId,
+          publicKey: x25519.publicKey,
+          generation: 1,
+          bucket: [await wrap(x25519.privateKey, apiKey, tenant, groupId)],
+        },
+      ],
+      connections: [
+        {
+          connectionId,
+          groupId,
+          target: "https://api.example.test",
+          visible: {},
+          sealed: {
+            token: await seal(
+              new TextEncoder().encode("v3 secret"),
+              x25519.publicKey,
+              fieldAssociatedData(new Uint8Array(16), "token"),
+            ),
+          },
+        },
+      ],
+      filters: [],
     });
   });
 
@@ -383,44 +417,64 @@ describe("bundles", () => {
   }
 
   /**
-   * The checksum is SHA-256 over everything *after* the 64-byte header, and the
+   * Versions 1 and 2 checksum everything *after* the 64-byte header, and the
    * reader validates every other header field, but nothing covers `generation`
    * (bytes 12-19) or `builtAt` (24-31): a flipped bit there loads as a valid
-   * bundle. Excluded from the property and pinned below, so closing the gap
-   * fails that test and it gets rewritten as a refusal.
+   * bundle. Version 3 closes this by covering the header too. The gap is kept,
+   * and pinned below, for the two versions that have it.
    */
   const UNCOVERED_HEADER_BYTES = [
     ...Array.from({ length: 8 }, (_v, i) => HEADER_OFFSET.GENERATION + i),
     ...Array.from({ length: 8 }, (_v, i) => HEADER_OFFSET.BUILT_AT + i),
   ];
+  const HEADER_BITS = HEADER_BYTES * 8;
+
+  it("writes version 3 when no version is given", () => {
+    expect(readBundle(v3).header.version).toBe(3);
+  });
 
   it.each([
-    ["version 1 (golden, 0.6.0)", () => v1],
-    ["version 2 (X-Wing)", () => v2],
-  ])("refuses a %s bundle with any single bit flipped", async (_name, bundle) => {
+    ["version 1 (golden, 0.6.0)", () => v1, UNCOVERED_HEADER_BYTES],
+    ["version 2 (X-Wing)", () => v2, UNCOVERED_HEADER_BYTES],
+    ["version 3 (header covered)", () => v3, []],
+  ])("refuses a %s bundle with any single bit flipped", async (_name, bundle, uncovered) => {
     const bytes = bundle();
     expect(await refused(bytes)).toBe(false);
     await fc.assert(
       fc.asyncProperty(fc.nat({ max: bytes.length * 8 - 1 }), async (bit) => {
-        fc.pre(!UNCOVERED_HEADER_BYTES.includes(bit >> 3));
+        fc.pre(!uncovered.includes(bit >> 3));
         expect(await refused(flipBit(bytes, bit)), `bit ${bit}`).toBe(true);
       }),
       { numRuns: 300 },
     );
   });
 
-  it("KNOWN GAP: a flipped bit in the header's generation or builtAt is not detected", async () => {
+  it.each([
+    ["version 1", () => v1],
+    ["version 2", () => v2],
+  ])(
+    "KNOWN GAP (%s only): a flipped bit in generation or builtAt is not detected",
+    async (_name, bundle) => {
+      const undetected: number[] = [];
+      for (let bit = 0; bit < HEADER_BITS; bit += 1) {
+        if (!(await refused(flipBit(bundle(), bit)))) undetected.push(bit >> 3);
+      }
+      expect([...new Set(undetected)]).toEqual(UNCOVERED_HEADER_BYTES);
+    },
+  );
+
+  it("refuses a version 3 bundle with any one of its 512 header bits flipped", async () => {
     const undetected: number[] = [];
-    for (let bit = 0; bit < 64 * 8; bit += 1) {
-      if (!(await refused(flipBit(v1, bit)))) undetected.push(bit >> 3);
+    for (let bit = 0; bit < HEADER_BITS; bit += 1) {
+      if (!(await refused(flipBit(v3, bit)))) undetected.push(bit);
     }
-    expect([...new Set(undetected)]).toEqual(UNCOVERED_HEADER_BYTES);
+    expect(undetected).toEqual([]);
   });
 
-  it("refuses every header version but 1 and 2, before anything else is read", () => {
+  it("refuses every header version but 1, 2 and 3, before anything else is read", () => {
     fc.assert(
       fc.property(fc.integer({ min: 0, max: 0xffff }), (version) => {
-        fc.pre(version !== 1 && version !== 2);
+        fc.pre(version !== 1 && version !== 2 && version !== 3);
         const bytes = new Uint8Array(v1);
         new DataView(bytes.buffer).setUint16(HEADER_OFFSET.VERSION, version, true);
         expect(() => readBundle(bytes)).toThrow(UnsupportedBundleVersionError);
