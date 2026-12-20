@@ -610,6 +610,40 @@ describe("an all-zero X25519 shared secret (RFC 7748 section 6.1)", () => {
     await expect(withRuntimeSecret(ZERO, sealing)).rejects.toThrow(/all-zero shared secret/);
   });
 
+  it("refuses to seal to an all-zero recipient key with a VaultError on this runtime", async () => {
+    // Web Crypto throws a raw OperationError for this point; it must not escape.
+    const sealing = seal(new Uint8Array([1]), new Uint8Array(32) as PublicKey, aad);
+    await expect(sealing).rejects.toBeInstanceOf(VaultError);
+  });
+
+  it("maps a runtime that throws on the derivation to a VaultError when sealing", async () => {
+    const recipient = await generateX25519KeyPair();
+    const subtle = globalThis.crypto.subtle;
+    const deriveBits = subtle.deriveBits.bind(subtle);
+    // `seal` derives twice: the ephemeral public half (against the base point,
+    // which never fails), then the shared secret. Only the second one throws.
+    let x25519Calls = 0;
+    const stub = vi
+      .spyOn(subtle, "deriveBits")
+      .mockImplementation(async (algorithm, key, length) => {
+        if (typeof algorithm === "object" && algorithm.name === "X25519") {
+          x25519Calls += 1;
+          if (x25519Calls % 2 === 0) throw new DOMException("low order", "OperationError");
+        }
+        return deriveBits(algorithm, key, length);
+      });
+    try {
+      const sealing = seal(new Uint8Array([1]), recipient.publicKey, aad);
+      await expect(sealing).rejects.toBeInstanceOf(VaultError);
+      await expect(seal(new Uint8Array([1]), recipient.publicKey, aad)).rejects.toThrow(
+        /refused the public key/,
+      );
+      expect(x25519Calls).toBe(4);
+    } finally {
+      stub.mockRestore();
+    }
+  });
+
   it("refuses to open with the one decryption error", async () => {
     const recipient = await generateX25519KeyPair();
     const envelope = await seal(new Uint8Array([1, 2, 3]), recipient.publicKey, aad);

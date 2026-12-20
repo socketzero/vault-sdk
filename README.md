@@ -129,8 +129,9 @@ The content key is `HKDF-SHA256(ikm=X25519(eph.priv, group_pub), salt=eph.pub ||
 info="socket0/v1", 32)`. The other, `xwing-hkdf-aesgcm`, is opt-in and described
 [below](#post-quantum-x-wing-opt-in). The tag in front of the payload names the algorithm; a
 reader never guesses it from the length. An all-zero X25519 shared secret (a low-order point,
-RFC 7748 section 6.1) is refused by the SDK's own constant-time check, not only by the runtime:
-`open` throws `VaultDecryptionError`, `seal` throws `VaultError`.
+RFC 7748 section 6.1) is refused by the SDK's own constant-time check, not only by the runtime.
+Either way, whether the runtime throws or returns the zero bytes, `open` throws
+`VaultDecryptionError` and `seal` throws `VaultError`; no raw `DOMException` escapes.
 
 **Sealing needs no secret.** `seal()` takes a public key. There is no code path in this
 package that seals with a private half, and a reviewer confirms that property by reading
