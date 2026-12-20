@@ -1,0 +1,37 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions:
+        update-types: [minor, patch]
+
+  # The published package has no runtime dependencies; these are dev tools.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "chore"
+    groups:
+      dev-dependencies:
+        update-types: [minor, patch]
+
+  # interop/ pins the workerd binary used by CI; CI also asserts the exact
+  # version, so a bump has to move both together.
+  - package-ecosystem: npm
+    directory: /interop
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "chore"
+    groups:
+      interop:
+        update-types: [minor, patch]

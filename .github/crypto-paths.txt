@@ -1,0 +1,40 @@
+# What counts as crypto-relevant. Fail closed: everything that is shipped, or
+# that builds or tests what is shipped, is crypto-relevant; only an explicit
+# allow-list of hygiene paths is not.
+#
+# One glob per line, blank lines and # comments ignored. Matching is bash `case`
+# style: `*` crosses `/`, so `src/*` is the whole tree. Rules apply in order and
+# the LAST matching rule wins: a plain glob marks a path crypto-relevant, a glob
+# starting with `!` marks it hygiene. Used by scripts/classify-paths.sh, run from
+# the base commit by .github/workflows/crypto-paths.yml; the release evidence
+# can reuse it to count crypto commits since the last audited version.
+
+# Shipped code and its tests/fixtures: every key-material path (remove-key,
+# bootstrap, reveal, inspect, ...) lives here, so list the trees, not the files.
+src/*
+bin/*
+
+# Build inputs: they decide which bytes are published.
+tsconfig*.json
+package.json
+package-lock.json
+release-please-config.json
+
+# interop/ seals on one runtime and opens on another: it is test evidence for the
+# wire format, and a weakened scenario is a weakened claim. Kept crypto-relevant.
+interop/*
+
+# The pipeline that tests and publishes the package.
+.github/workflows/ci.yml
+.github/workflows/release-please.yml
+
+# Hygiene allow-list, after the rules above so it wins for the paths it names.
+!*.md
+!bench/*
+!docs/*
+
+# The classifier itself: changing what counts as crypto is a crypto change.
+# Last, so the allow-list above cannot hide it.
+.github/crypto-paths.txt
+.github/workflows/crypto-paths.yml
+scripts/classify-paths.sh

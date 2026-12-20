@@ -1,0 +1,96 @@
+name: Settings drift
+
+# Read-only: runs `scripts/repo-settings.sh verify` and keeps ONE issue titled
+# "Repository settings drift" in step with the result. Nothing here writes a
+# setting; fixing drift is `scripts/repo-settings.sh apply`, run by an admin.
+# Triggers carry no attacker-controlled text and no run: step interpolates any.
+on:
+  schedule:
+    # Tuesday 06:00 UTC
+    - cron: "0 6 * * 2"
+  workflow_dispatch:
+
+concurrency:
+  group: settings-drift
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  verify:
+    name: Verify repository settings
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      security-events: read # CodeQL default-setup state
+      issues: write # open, update and close the one drift issue
+    env:
+      REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify
+        id: verify
+        env:
+          # GITHUB_TOKEN cannot read every setting (private vulnerability reporting,
+          # secret scanning and Dependabot settings need repo admin). An optional
+          # fine-grained read-only "Administration" token in SETTINGS_AUDIT_TOKEN makes
+          # those checks real; without it they degrade to a warning. The token is used
+          # on this step ONLY: the issue steps below use the job's own github.token,
+          # because a read-only PAT cannot write issues.
+          GH_TOKEN: ${{ secrets.SETTINGS_AUDIT_TOKEN || github.token }}
+        run: |
+          set +e
+          ./scripts/repo-settings.sh verify | tee verify.txt
+          echo "code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          set -e
+          { echo '```'; cat verify.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Warn about unreadable settings
+        if: steps.verify.outputs.code == '3'
+        run: echo "::warning title=Settings not fully verifiable::Some settings need repo admin to read. Add the SETTINGS_AUDIT_TOKEN secret (docs/certification/repo-settings.md)."
+
+      - name: Open or update the drift issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        if: steps.verify.outputs.code == '1'
+        run: |
+          {
+            echo "\`scripts/repo-settings.sh verify\` found drift. Run: $RUN_URL"
+            echo
+            echo '```'
+            cat verify.txt
+            echo '```'
+            echo
+            echo "Fix with \`scripts/repo-settings.sh apply\` (repo admin), or change the script if the new setting is intended. See docs/certification/repo-settings.md."
+          } > body.md
+          number=$(gh issue list --repo "$REPO" --state open --search 'in:title "Repository settings drift"' --json number,title -q '.[] | select(.title == "Repository settings drift") | .number' | head -n1)
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --repo "$REPO" --body-file body.md
+          else
+            gh issue create --repo "$REPO" --title "Repository settings drift" --body-file body.md
+          fi
+
+      - name: Close the drift issue once clean
+        env:
+          GH_TOKEN: ${{ github.token }}
+        if: steps.verify.outputs.code == '0'
+        run: |
+          number=$(gh issue list --repo "$REPO" --state open --search 'in:title "Repository settings drift"' --json number,title -q '.[] | select(.title == "Repository settings drift") | .number' | head -n1)
+          if [ -n "$number" ]; then
+            gh issue close "$number" --repo "$REPO" --comment "Settings match again ($RUN_URL)."
+          fi
+
+      - name: Fail the job on drift
+        if: steps.verify.outputs.code == '1'
+        run: exit 1
+
+      - name: Fail on an unexpected exit code
+        if: steps.verify.outputs.code != '0' && steps.verify.outputs.code != '1' && steps.verify.outputs.code != '3'
+        run: |
+          echo "::error::scripts/repo-settings.sh verify exited unexpectedly"
+          exit 1
