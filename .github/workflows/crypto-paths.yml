@@ -24,26 +24,41 @@ jobs:
     permissions:
       contents: read
       pull-requests: write # add/remove the two labels
-    env:
-      GH_TOKEN: ${{ github.token }}
-      PR_NUMBER: ${{ github.event.pull_request.number }}
-      REPO: ${{ github.repository }}
     steps:
+      # The classifier and its path list come from the BASE commit, never from the
+      # PR head, so a PR cannot relabel itself by editing them. The head is only
+      # fetched as data to diff against.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Classify
         id: classify
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" -q '.[].filename' > changed.txt
+          if [ ! -x scripts/classify-paths.sh ]; then
+            # Bootstrap: the PR that introduces the classifier has none at its base.
+            echo "::notice::No classifier at the base commit yet; skipping."
+            echo "label=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-tags --quiet origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pr/head"
+          test "$(git rev-parse refs/remotes/pr/head)" = "$HEAD_SHA"
+          # --no-renames: a rename is a delete plus an add, so moving a crypto file
+          # out of a listed path still lists its old path.
+          git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA" > changed.txt
           ./scripts/classify-paths.sh < changed.txt > crypto.txt
           if [ -s crypto.txt ]; then label=crypto-relevant; else label=hygiene-only; fi
           echo "label=$label" >> "$GITHUB_OUTPUT"
           {
             echo "### Crypto paths: \`$label\`"
             echo
-            echo "$(wc -l < changed.txt | tr -d ' ') changed files, $(wc -l < crypto.txt | tr -d ' ') on the crypto list (\`.github/crypto-paths.txt\`)."
+            echo "$(wc -l < changed.txt | tr -d ' ') changed files, $(wc -l < crypto.txt | tr -d ' ') on the crypto list (\`.github/crypto-paths.txt\` at the base commit)."
             if [ -s crypto.txt ]; then
               echo
               echo '```'
@@ -55,8 +70,11 @@ jobs:
       # The label is only a convenience; the summary above is the record. Skipped
       # when the token is read-only (forks, Dependabot).
       - name: Apply the label
-        if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+        if: steps.classify.outputs.label != '' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
         env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
           LABEL: ${{ steps.classify.outputs.label }}
         run: |
           if [ "$LABEL" = crypto-relevant ]; then other=hygiene-only; else other=crypto-relevant; fi

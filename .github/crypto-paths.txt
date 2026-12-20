@@ -12,3 +12,7 @@ src/group*
 src/recovery*
 src/bundle/*
 src/encoding*
+# The classifier itself: changing what counts as crypto is a crypto change.
+.github/crypto-paths.txt
+.github/workflows/crypto-paths.yml
+scripts/classify-paths.sh
