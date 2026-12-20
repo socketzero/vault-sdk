@@ -11,7 +11,10 @@ import {
   BUNDLE_MAGIC,
   BUNDLE_MAGIC_BYTES,
   BUNDLE_VERSION,
+  BUNDLE_VERSION_DEFAULT,
+  BUNDLE_VERSION_HEADER_CHECKSUM,
   BUNDLE_VERSION_HYBRID,
+  BUNDLE_VERSION_LATEST,
   BUNDLE_VERSIONS,
   bucketEntryOffset,
   bucketOf,
@@ -20,6 +23,7 @@ import {
   CONN_MAX_FIELDS,
   CONN_RECORD_BYTES,
   CONNECTION_ID_BYTES,
+  checksumCoversHeader,
   connRecordOffset,
   FIELD_DESCRIPTOR_BYTES,
   FILT_ENTRY_BYTES,
@@ -266,10 +270,19 @@ describe("parseUuid", () => {
 });
 
 describe("bundle version 2", () => {
-  it("keeps version 1 the default and reads both", () => {
+  it("reads versions 1, 2 and 3, and writes 3 by default", () => {
     expect(BUNDLE_VERSION).toBe(1);
     expect(BUNDLE_VERSION_HYBRID).toBe(2);
-    expect(BUNDLE_VERSIONS).toEqual([1, 2]);
+    expect(BUNDLE_VERSION_HEADER_CHECKSUM).toBe(3);
+    expect(BUNDLE_VERSION_DEFAULT).toBe(3);
+    expect(BUNDLE_VERSION_LATEST).toBe(3);
+    expect(BUNDLE_VERSIONS).toEqual([1, 2, 3]);
+  });
+
+  it("covers the header in the checksum from version 3 on", () => {
+    expect(checksumCoversHeader(BUNDLE_VERSION)).toBe(false);
+    expect(checksumCoversHeader(BUNDLE_VERSION_HYBRID)).toBe(false);
+    expect(checksumCoversHeader(BUNDLE_VERSION_HEADER_CHECKSUM)).toBe(true);
   });
 
   it("keeps the group record 80 bytes, its key fields inside the old public-key gap", () => {

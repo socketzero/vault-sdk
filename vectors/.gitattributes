@@ -1,0 +1,4 @@
+# Vendored byte for byte and pinned by sha256 in SOURCES.json: no line-ending
+# normalisation, no textual diffs, not counted as this repo's code.
+wycheproof/** -text -diff linguist-vendored
+cctv/** -text -diff linguist-vendored

@@ -216,13 +216,48 @@ async function publicKeyOf(privateKey: CryptoKey): Promise<Uint8Array> {
   );
 }
 
-/** `X25519(priv, pub)`, the 32-byte shared secret. */
-function x25519SharedSecret(privateKey: CryptoKey, peerPublicKey: CryptoKey): Promise<ArrayBuffer> {
-  return globalThis.crypto.subtle.deriveBits(
-    { ...X25519_ALGORITHM, public: peerPublicKey },
-    privateKey,
-    X25519_KEY_BYTES * 8,
-  );
+/**
+ * `X25519(priv, pub)`, the 32-byte shared secret.
+ *
+ * @throws {VaultError} when the runtime refuses the derivation, or when the
+ *   secret is all zero, which a low-order public half
+ *   produces and anyone can compute (RFC 7748 section 6.1). Web Crypto's
+ *   `deriveBits` must throw there itself, but Wycheproof calls the zero output
+ *   acceptable and a runtime may follow it; the SDK does not rely on either.
+ *   `open` turns this into its one `VaultDecryptionError`.
+ */
+async function x25519SharedSecret(
+  privateKey: CryptoKey,
+  peerPublicKey: CryptoKey,
+): Promise<ArrayBuffer> {
+  let secret: ArrayBuffer;
+  try {
+    secret = await globalThis.crypto.subtle.deriveBits(
+      { ...X25519_ALGORITHM, public: peerPublicKey },
+      privateKey,
+      X25519_KEY_BYTES * 8,
+    );
+  } catch {
+    // A runtime that follows the Web Crypto spec throws a raw `OperationError`
+    // here on a low-order point; it leaves as the same `VaultError` as the
+    // zero check below, never as a DOMException.
+    throw new VaultError("X25519 refused the public key: a low-order point");
+  }
+  if (isAllZero(new Uint8Array(secret))) {
+    throw new VaultError("X25519 produced the all-zero shared secret: a low-order public key");
+  }
+  return secret;
+}
+
+/**
+ * Whether every byte is zero, in time that depends only on the length: every
+ * byte is read and OR-ed in, with no early exit, so the position of the first
+ * non-zero byte of a secret does not show.
+ */
+function isAllZero(bytes: Uint8Array): boolean {
+  let accumulated = 0;
+  for (const byte of bytes) accumulated |= byte;
+  return accumulated === 0;
 }
 
 /**

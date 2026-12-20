@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parseUuid } from "./bundle/layout.js";
 import { base64Decode, base64Encode } from "./encoding.js";
 import {
@@ -574,5 +574,91 @@ describe("open contains the whole derive path in the failure taxonomy", () => {
     const shortKey = unchecked<PrivateKey>(new Uint8Array(31));
     await expect(open(genuine, shortKey, aad)).rejects.toBeInstanceOf(VaultError);
     await expect(open(genuine, shortKey, aad)).rejects.not.toBeInstanceOf(VaultDecryptionError);
+  });
+});
+
+describe("an all-zero X25519 shared secret (RFC 7748 section 6.1)", () => {
+  /**
+   * A runtime whose X25519 `deriveBits` returns `secret` instead of throwing,
+   * as Wycheproof allows for a low-order point. Web Crypto's own refusal is
+   * not relied on.
+   */
+  async function withRuntimeSecret<T>(secret: Uint8Array, act: () => Promise<T>): Promise<T> {
+    const subtle = globalThis.crypto.subtle;
+    const deriveBits = subtle.deriveBits.bind(subtle);
+    const stub = vi
+      .spyOn(subtle, "deriveBits")
+      .mockImplementation(async (algorithm, key, length) =>
+        typeof algorithm === "object" && algorithm.name === "X25519" && "public" in algorithm
+          ? new Uint8Array(secret).buffer
+          : deriveBits(algorithm, key, length),
+      );
+    try {
+      return await act();
+    } finally {
+      stub.mockRestore();
+    }
+  }
+
+  const ZERO = new Uint8Array(32);
+  const aad = fieldAssociatedData(new Uint8Array(16), "token");
+
+  it("refuses to seal: a loud VaultError, never an envelope keyed by zeros", async () => {
+    const recipient = await generateX25519KeyPair();
+    const sealing = () => seal(new Uint8Array([1, 2, 3]), recipient.publicKey, aad);
+    await expect(withRuntimeSecret(ZERO, sealing)).rejects.toBeInstanceOf(VaultError);
+    await expect(withRuntimeSecret(ZERO, sealing)).rejects.toThrow(/all-zero shared secret/);
+  });
+
+  it("refuses to seal to an all-zero recipient key with a VaultError on this runtime", async () => {
+    // Web Crypto throws a raw OperationError for this point; it must not escape.
+    const sealing = seal(new Uint8Array([1]), new Uint8Array(32) as PublicKey, aad);
+    await expect(sealing).rejects.toBeInstanceOf(VaultError);
+  });
+
+  it("maps a runtime that throws on the derivation to a VaultError when sealing", async () => {
+    const recipient = await generateX25519KeyPair();
+    const subtle = globalThis.crypto.subtle;
+    const deriveBits = subtle.deriveBits.bind(subtle);
+    // `seal` derives twice: the ephemeral public half (against the base point,
+    // which never fails), then the shared secret. Only the second one throws.
+    let x25519Calls = 0;
+    const stub = vi
+      .spyOn(subtle, "deriveBits")
+      .mockImplementation(async (algorithm, key, length) => {
+        if (typeof algorithm === "object" && algorithm.name === "X25519") {
+          x25519Calls += 1;
+          if (x25519Calls % 2 === 0) throw new DOMException("low order", "OperationError");
+        }
+        return deriveBits(algorithm, key, length);
+      });
+    try {
+      const sealing = seal(new Uint8Array([1]), recipient.publicKey, aad);
+      await expect(sealing).rejects.toBeInstanceOf(VaultError);
+      await expect(seal(new Uint8Array([1]), recipient.publicKey, aad)).rejects.toThrow(
+        /refused the public key/,
+      );
+      expect(x25519Calls).toBe(4);
+    } finally {
+      stub.mockRestore();
+    }
+  });
+
+  it("refuses to open with the one decryption error", async () => {
+    const recipient = await generateX25519KeyPair();
+    const envelope = await seal(new Uint8Array([1, 2, 3]), recipient.publicKey, aad);
+    await expect(
+      withRuntimeSecret(ZERO, () =>
+        open(envelope, recipient.privateKey, aad, { recipientPublicKey: recipient.publicKey }),
+      ),
+    ).rejects.toBeInstanceOf(VaultDecryptionError);
+  });
+
+  it.each([0, 15, 31])("reads all 32 bytes: one non-zero byte at %s is a secret", async (at) => {
+    const recipient = await generateX25519KeyPair();
+    const secret = new Uint8Array(32);
+    secret[at] = 1;
+    const sealing = () => seal(new Uint8Array([7]), recipient.publicKey, aad);
+    await expect(withRuntimeSecret(secret, sealing)).resolves.toMatch(/^x25519-hkdf-aesgcm:/);
   });
 });
