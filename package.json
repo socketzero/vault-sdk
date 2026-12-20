@@ -58,7 +58,7 @@
     "@vitest/coverage-v8": "4.1.11",
     "fast-check": "4.5.3",
     "typescript": "7.0.2",
-    "vitest": "4.1.11"
+    "vitest": "5.1.2"
   },
   "bin": {
     "s0bundle": "./bin/s0bundle.js"
