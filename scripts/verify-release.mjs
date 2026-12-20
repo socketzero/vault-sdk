@@ -162,6 +162,11 @@ async function main() {
       result.status === "byte-identical" ||
       (result.status === "content-identical" && opts.allowContentMatch);
     report(result, passed);
+    if (passed && result.status === "content-identical" && process.env.GITHUB_ACTIONS) {
+      process.stdout.write(
+        "::warning::files match but tarball bytes differ (accepted by --allow-content-match)\n",
+      );
+    }
     if (opts.jsonOut)
       writeFileSync(opts.jsonOut, `${JSON.stringify({ ...result, passed }, null, 2)}\n`);
     process.exitCode = passed ? 0 : 1;

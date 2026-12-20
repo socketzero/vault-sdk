@@ -17,7 +17,9 @@ jobs:
       pull-requests: write
     outputs:
       released: ${{ steps.release.outputs.releases_created }}
-      tag: ${{ steps.release.outputs['.--tag_name'] }}
+      # The action sets root-package ("." path) outputs without a path prefix:
+      # tag_name, not .--tag_name (setPathOutput in its src/index.ts).
+      tag: ${{ steps.release.outputs.tag_name }}
     steps:
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         id: release
@@ -44,6 +46,8 @@ jobs:
       version: ${{ steps.pack.outputs.version }}
       tarball: ${{ steps.pack.outputs.tarball }}
       integrity: ${{ steps.pack.outputs.integrity }}
+      node_version: ${{ steps.pack.outputs.node_version }}
+      npm_version: ${{ steps.pack.outputs.npm_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -110,19 +114,25 @@ jobs:
             const out = [`version=${p.version}`, `tarball=${p.filename}`, `integrity=${p.integrity}`];
             require("fs").appendFileSync(process.env.GITHUB_OUTPUT, out.join("\n") + "\n");
           ' "$RUNNER_TEMP/pack.json"
+          # Tarball bytes depend on the Node zlib and the npm packer, so the
+          # reproducibility check rebuilds with exactly these.
+          node_version=$(node --version); npm_version=$(npm --version)
+          echo "node_version=${node_version}" >> "$GITHUB_OUTPUT"
+          echo "npm_version=${npm_version}" >> "$GITHUB_OUTPUT"
+          echo "Packed with node ${node_version}, npm ${npm_version}." >> "$GITHUB_STEP_SUMMARY"
 
       # No NODE_AUTH_TOKEN: OIDC supplies the credential.
       #
-      # No --provenance flag either, and none is needed: with trusted publishing
-      # from a public repository npm generates a SLSA v1 provenance attestation
-      # on its own (0.4.0 onwards carry one — `npm view @socket0/vault-sdk
-      # dist.attestations`). `npm audit signatures` verifies it; the
-      # verify-release workflow runs that after every release.
+      # Trusted publishing from a public repository already attaches a SLSA v1
+      # provenance attestation (0.4.0 onwards carry one — `npm view
+      # @socket0/vault-sdk dist.attestations`). --provenance makes it mandatory:
+      # if npm cannot produce one, the publish fails instead of shipping
+      # without it. verify-release.yml checks it with `npm audit signatures`.
       - name: Publish
         if: steps.gate.outputs.ok == 'true'
         env:
           TARBALL: ${{ runner.temp }}/dist/${{ steps.pack.outputs.tarball }}
-        run: npm publish "$TARBALL" --access public
+        run: npm publish "$TARBALL" --access public --provenance
 
   # Release evidence, kept out of the publish job on purpose: this job holds
   # `contents: write` (release assets) but runs no package scripts and installs
@@ -141,6 +151,12 @@ jobs:
       id-token: write # Sigstore signing certificate for the attestations
       attestations: write # store the attestations on the repository
     steps:
+      - name: Check the release tag
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
+            || { echo "::error::release tag '${TAG}' is not vX.Y.Z"; exit 1; }
       # The release tag, not the publish job's outputs, says what was released.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,12 +173,14 @@ jobs:
           # nothing it outputs is trusted here: name, version and the expected
           # digest come from the release tag and the registry.
           PACKED_INTEGRITY: ${{ needs.publish.outputs.integrity }}
+          TAG: ${{ needs.release.outputs.tag }}
         run: |
           semver='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
           name=$(node -p "require('./package.json').name")
           version=$(node -p "require('./package.json').version")
           [[ "$name" =~ ^(@[a-z0-9-]+/)?[a-z0-9-]+$ ]] || { echo "::error::bad package name"; exit 1; }
           [[ "$version" =~ $semver ]] || { echo "::error::bad version"; exit 1; }
+          [ "$TAG" = "v${version}" ] || { echo "::error::tag ${TAG} does not match package.json ${version}"; exit 1; }
           tarball="${name#@}"; tarball="${tarball//\//-}-${version}.tgz"
           [[ "$tarball" =~ ^[a-z0-9-]+-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\.tgz$ ]] \
             || { echo "::error::bad tarball name"; exit 1; }
@@ -237,7 +255,13 @@ jobs:
           PROVENANCE_BUNDLE: ${{ steps.attest-provenance.outputs.bundle-path }}
           CDX_BUNDLE: ${{ steps.attest-cdx.outputs.bundle-path }}
           SPDX_BUNDLE: ${{ steps.attest-spdx.outputs.bundle-path }}
+          # Informational, from the publish job; format-checked before use.
+          NODE_VERSION: ${{ needs.publish.outputs.node_version }}
+          NPM_VERSION: ${{ needs.publish.outputs.npm_version }}
         run: |
+          [[ "$NODE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::bad node version"; exit 1; }
+          [[ "$NPM_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::bad npm version"; exit 1; }
+          printf '{"node":"%s","npm":"%s"}\n' "$NODE_VERSION" "$NPM_VERSION" > "$EVIDENCE/${BASE}.toolchain.json"
           cp "$PROVENANCE_BUNDLE" "$EVIDENCE/${BASE}.tgz.provenance.sigstore.json"
           cp "$CDX_BUNDLE" "$EVIDENCE/${BASE}.cdx.sigstore.json"
           cp "$SPDX_BUNDLE" "$EVIDENCE/${BASE}.spdx.sigstore.json"
