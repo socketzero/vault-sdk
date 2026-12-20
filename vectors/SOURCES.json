@@ -1,0 +1,55 @@
+{
+  "description": "Third-party test vectors vendored byte for byte. .github/workflows/vectors-watch.yml compares each commit with upstream weekly; src/upstream-vectors.test.ts checks every sha256 before using a file.",
+  "sources": [
+    {
+      "name": "wycheproof",
+      "repository": "https://github.com/C2SP/wycheproof",
+      "branch": "main",
+      "commit": "cb2308fa39a7451e03405ef4796d62dc9924d82d",
+      "commitDate": "2026-12-14T14:09:04Z",
+      "files": [
+        {
+          "path": "wycheproof/testvectors_v1/x25519_test.json",
+          "url": "https://raw.githubusercontent.com/C2SP/wycheproof/cb2308fa39a7451e03405ef4796d62dc9924d82d/testvectors_v1/x25519_test.json",
+          "sha256": "35c3f5231cf25cc640b524d403461deee9e49441d5d915a3a25b2c8ff5adbe7d"
+        },
+        {
+          "path": "wycheproof/testvectors_v1/hkdf_sha256_test.json",
+          "url": "https://raw.githubusercontent.com/C2SP/wycheproof/cb2308fa39a7451e03405ef4796d62dc9924d82d/testvectors_v1/hkdf_sha256_test.json",
+          "sha256": "bb2b462a38b251cb52a2aede706d6d4b62b26864f4e80c95497507ddb07c5f1e"
+        },
+        {
+          "path": "wycheproof/testvectors_v1/aes_gcm_test.json",
+          "url": "https://raw.githubusercontent.com/C2SP/wycheproof/cb2308fa39a7451e03405ef4796d62dc9924d82d/testvectors_v1/aes_gcm_test.json",
+          "sha256": "985e5ecc172e181eaf49e89508b9470dcf478002eb7e8559c707eb42dc97dfe7"
+        },
+        {
+          "path": "wycheproof/testvectors_v1/mlkem_768_test.json",
+          "url": "https://raw.githubusercontent.com/C2SP/wycheproof/cb2308fa39a7451e03405ef4796d62dc9924d82d/testvectors_v1/mlkem_768_test.json",
+          "sha256": "c59c067ae794c343df575dd90f6f7458f51881b11a22d6e9d8677c8d9ee21e90"
+        },
+        {
+          "path": "wycheproof/LICENSE",
+          "url": "https://raw.githubusercontent.com/C2SP/wycheproof/cb2308fa39a7451e03405ef4796d62dc9924d82d/LICENSE",
+          "sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"
+        }
+      ],
+      "license": "Apache-2.0 (copy in wycheproof/LICENSE)"
+    },
+    {
+      "name": "cctv",
+      "repository": "https://github.com/C2SP/CCTV",
+      "branch": "main",
+      "commit": "b88c4b206254ac543df240097e0f1fcc6a664821",
+      "commitDate": "2026-11-01T06:48:04Z",
+      "files": [
+        {
+          "path": "cctv/ML-KEM/modulus/ML-KEM-768.txt.gz",
+          "url": "https://raw.githubusercontent.com/C2SP/CCTV/b88c4b206254ac543df240097e0f1fcc6a664821/ML-KEM/modulus/ML-KEM-768.txt.gz",
+          "sha256": "22308df988866e2731c9b79bfa0ce754ea962a77b198436d56bde6481a526af7"
+        }
+      ],
+      "license": "CC0-1.0 (stated in https://github.com/C2SP/CCTV/blob/b88c4b206254ac543df240097e0f1fcc6a664821/ML-KEM/README.md)"
+    }
+  ]
+}
