@@ -14,7 +14,12 @@ import type {
   PublicKey,
   SealedEnvelope,
 } from "../types.js";
-import { asPublicKey, BundleCapacityError, SEAL_ALGORITHM } from "../types.js";
+import {
+  asPublicKey,
+  BundleCapacityError,
+  SEAL_ALGORITHM,
+  UnsupportedBundleVersionError,
+} from "../types.js";
 import {
   BUCKET_ENTRY_BYTES,
   BUCKET_ENTRY_OFFSET,
@@ -1000,6 +1005,12 @@ describe("the version 3 checksum", () => {
     const three = writeBundle(v3());
     expect([...three.subarray(HEADER_BYTES)]).toEqual([...one.subarray(HEADER_BYTES)]);
     expect(viewOf(three).getUint16(HEADER_OFFSET.VERSION, true)).toBe(3);
+  });
+
+  it.each([0, 4, 9])("refuses to compute a checksum for version %s", async (version) => {
+    const buffer = writeBundle(v3());
+    viewOf(buffer).setUint16(HEADER_OFFSET.VERSION, version, true);
+    await expect(computeChecksum(buffer)).rejects.toBeInstanceOf(UnsupportedBundleVersionError);
   });
 
   it("is what the writer emits when no version is given", async () => {

@@ -228,8 +228,15 @@ header are identical to version 1's for the same input. The checksum is unkeyed 
 version: it catches truncation and bit rot, not tampering.
 
 `writeBundle` stamps version 3 when `header.version` is omitted. A reader before 0.8.0 refuses
-version 3 with `UnsupportedBundleVersionError`, so upgrade every reader (relays, shards, the
-API) before any writer, or keep naming `version: 1` until they are.
+version 3 with `UnsupportedBundleVersionError`. **Roll out readers first:** writers pass
+`version: 1` explicitly until every reader (relays, shards, the API) runs 0.8.0 or later, and
+only then drop it. The header check protects only a reader that calls `view.verifyChecksum()`
+at load; a reader that skips it gets nothing from version 3.
+
+Release note for 0.8.0: the frozen vector `v1-version-3` in `vectors/vault-sdk-v1.json`
+expected `UnsupportedBundleVersionError`. Under 0.8.0 that bundle loads, because version 3
+shares version 1's layout, and fails `verifyChecksum()` instead. `vectors/vault-sdk-v2.json`
+carries it as `v1-relabelled-version-3`.
 
 **The write-back cache is the transport format.** Opened plaintext is written into the slot
 its own ciphertext occupied — an envelope is always larger than its plaintext, by exactly 60

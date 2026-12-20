@@ -7,7 +7,10 @@
  * them has its own answer to one (the writer snapshots it, the reader refuses).
  */
 
+import { UnsupportedBundleVersionError } from "../types.js";
 import {
+  BUNDLE_VERSION_LATEST,
+  BUNDLE_VERSIONS,
   CHECKSUM_ALGORITHM,
   CHECKSUM_BYTES,
   checksumCoversHeader,
@@ -21,11 +24,17 @@ import {
  * The body is digested in place. For version 3 the 36 covered header bytes and
  * the body's 32-byte digest are joined into one 68-byte buffer and digested
  * again: the only copy made, and a fixed-size one.
+ *
+ * @throws {UnsupportedBundleVersionError} for a version this build does not
+ *   implement: there is no construction to guess for it.
  */
 export async function bundleChecksum(
   bundle: Uint8Array<ArrayBuffer>,
   version: number,
 ): Promise<Uint8Array> {
+  if (!BUNDLE_VERSIONS.includes(version)) {
+    throw new UnsupportedBundleVersionError(version, BUNDLE_VERSION_LATEST, BUNDLE_VERSIONS);
+  }
   const body = await sha256(bundle.subarray(HEADER_BYTES));
   if (!checksumCoversHeader(version)) return body.slice(0, CHECKSUM_BYTES);
   const joined = new Uint8Array(HEADER_OFFSET.CHECKSUM + body.byteLength);
