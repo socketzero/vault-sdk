@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.8.0](https://github.com/socketzero/vault-sdk/compare/v0.7.0...v0.8.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **bundle:** writeBundle emits bundle version 3 by default, which readers before this release refuse with UnsupportedBundleVersionError. Upgrade every reader first, or pass header.version 1 until then.
+
+### Features
+
+* **bundle:** bundle version 3, a checksum that covers the header ([#31](https://github.com/socketzero/vault-sdk/issues/31)) ([#32](https://github.com/socketzero/vault-sdk/issues/32)) ([0350513](https://github.com/socketzero/vault-sdk/commit/035051360c2f673e59815209f0b777f2b3f0b239))
+
+
+### Bug Fixes
+
+* **envelope:** refuse an all-zero X25519 shared secret in the SDK ([#33](https://github.com/socketzero/vault-sdk/issues/33)) ([#34](https://github.com/socketzero/vault-sdk/issues/34)) ([dd91a9a](https://github.com/socketzero/vault-sdk/commit/dd91a9a12f17de9cefc12b52c9b864a62884b747))
+
+
+### Documentation
+
+* add SECURITY.md with a private reporting path ([#19](https://github.com/socketzero/vault-sdk/issues/19)) ([#20](https://github.com/socketzero/vault-sdk/issues/20)) ([626c236](https://github.com/socketzero/vault-sdk/commit/626c236795deba15c39700ba609ccba35702dc93))
+* **readme:** link the promo video (16) ([#17](https://github.com/socketzero/vault-sdk/issues/17)) ([3880c99](https://github.com/socketzero/vault-sdk/commit/3880c99abacf083741118ba52e23fe649db689c3))
+* **readme:** shorter README with security badges ([#35](https://github.com/socketzero/vault-sdk/issues/35)) ([#38](https://github.com/socketzero/vault-sdk/issues/38)) ([9fb201e](https://github.com/socketzero/vault-sdk/commit/9fb201e475af74e0b0b3b7acc175f274ad825c18))
+
 ## [0.7.0](https://github.com/socketzero/vault-sdk/compare/v0.6.0...v0.7.0) (2026-12-17)
 
 
