@@ -160,8 +160,10 @@ verify() {
           && ok "rule $t" || bad "rule $t is missing"
       done
       local have want
-      have=$(jq -r '[.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | sort | .[]' <<< "$body")
-      want=$(printf '%s\n' "${REQUIRED_CHECKS[@]}" | sort)
+      # Context AND source app: a check of the same name posted by another app
+      # must not satisfy the gate.
+      have=$(jq -r '[.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[] | "\(.context)|\(.integration_id // "none")"] | sort | .[]' <<< "$body")
+      want=$(printf '%s|15368\n' "${REQUIRED_CHECKS[@]}" | sort)
       [ "$have" = "$want" ] && ok "required checks match the workflows" \
         || bad "required checks differ. want: $(tr '\n' ',' <<< "$want") have: $(tr '\n' ',' <<< "$have")"
     fi
