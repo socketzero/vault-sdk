@@ -60,4 +60,13 @@ jobs:
           LABEL: ${{ steps.classify.outputs.label }}
         run: |
           if [ "$LABEL" = crypto-relevant ]; then other=hygiene-only; else other=crypto-relevant; fi
-          gh pr edit "$PR_NUMBER" --repo "$REPO" --add-label "$LABEL" --remove-label "$other"
+          # The labels are created by scripts/repo-settings.sh apply. Until that has
+          # run they do not exist, and labelling is skipped rather than failing the PR.
+          if ! gh label list --repo "$REPO" --limit 200 --json name --jq '.[].name' | grep -qx "$LABEL"; then
+            echo "::warning::Label '$LABEL' does not exist yet; run scripts/repo-settings.sh apply. Skipping."
+            exit 0
+          fi
+          current=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json labels --jq '.labels[].name')
+          args=(--add-label "$LABEL")
+          if printf '%s\n' "$current" | grep -qx "$other"; then args+=(--remove-label "$other"); fi
+          gh pr edit "$PR_NUMBER" --repo "$REPO" "${args[@]}"
