@@ -39,6 +39,11 @@ jobs:
     permissions:
       contents: read
       id-token: write # OIDC: the only credential publishing uses
+    outputs:
+      published: ${{ steps.gate.outputs.ok }}
+      version: ${{ steps.pack.outputs.version }}
+      tarball: ${{ steps.pack.outputs.tarball }}
+      integrity: ${{ steps.pack.outputs.integrity }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -90,18 +95,132 @@ jobs:
         if: steps.gate.outputs.ok == 'true'
         run: npm run check
 
+      # Pack once and publish that tarball, so the file attested and attached to
+      # the GitHub release below is byte-for-byte the file on the registry.
+      # `npm pack` runs prepack (the build); publishing a tarball runs no
+      # lifecycle scripts, so nothing is rebuilt between the two.
+      - name: Pack
+        id: pack
+        if: steps.gate.outputs.ok == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/dist"
+          npm pack --json --pack-destination "$RUNNER_TEMP/dist" > "$RUNNER_TEMP/pack.json"
+          node -e '
+            const [p] = require(process.argv[1]);
+            const out = [`version=${p.version}`, `tarball=${p.filename}`, `integrity=${p.integrity}`];
+            require("fs").appendFileSync(process.env.GITHUB_OUTPUT, out.join("\n") + "\n");
+          ' "$RUNNER_TEMP/pack.json"
+
       # No NODE_AUTH_TOKEN: OIDC supplies the credential.
       #
-      # Deliberately no --provenance. GitHub withdrew provenance for private
-      # source repositories in July 2023, and it is the *repository* visibility
-      # that decides, not the package's — a public package built from a private
-      # repo is exactly the unsupported case, and the publish fails with
-      # "Unsupported GitHub Actions source repository visibility". Trusted
-      # publishing does not change this: 0.3.0 and 0.3.1 both published with
-      # signatures and no attestation.
-      #
-      # Making socketzero/vault-sdk public is the only thing that unlocks it.
-      # Add --provenance in the same change, never before.
+      # No --provenance flag either, and none is needed: with trusted publishing
+      # from a public repository npm generates a SLSA v1 provenance attestation
+      # on its own (0.4.0 onwards carry one — `npm view @socket0/vault-sdk
+      # dist.attestations`). `npm audit signatures` verifies it; the
+      # verify-release workflow runs that after every release.
       - name: Publish
         if: steps.gate.outputs.ok == 'true'
-        run: npm publish
+        env:
+          TARBALL: ${{ runner.temp }}/dist/${{ steps.pack.outputs.tarball }}
+        run: npm publish "$TARBALL" --access public
+
+  # Release evidence, kept out of the publish job on purpose: this job holds
+  # `contents: write` (release assets) but runs no package scripts and installs
+  # nothing, while the publish job runs the build and devDependencies with
+  # read-only contents. It re-downloads the tarball from the registry and refuses
+  # to go on unless it matches what the publish job packed.
+  evidence:
+    name: Attest and attach release evidence
+    needs: [release, publish]
+    if: needs.publish.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # gh release upload
+      id-token: write # Sigstore signing certificate for the attestations
+      attestations: write # store the attestations on the repository
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+
+      - name: Fetch the published tarball from the registry
+        env:
+          VERSION: ${{ needs.publish.outputs.version }}
+          TARBALL: ${{ needs.publish.outputs.tarball }}
+          EXPECTED: ${{ needs.publish.outputs.integrity }}
+        run: |
+          name=$(node -p "require('./package.json').name")
+          EVIDENCE="$RUNNER_TEMP/evidence"
+          echo "EVIDENCE=$EVIDENCE" >> "$GITHUB_ENV"
+          mkdir -p "$EVIDENCE"
+          # A just-published version can take a moment to be served.
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if npm pack "${name}@${VERSION}" --json --pack-destination "$EVIDENCE" > "$RUNNER_TEMP/pack.json" 2>/dev/null; then break; fi
+            echo "attempt ${attempt}: ${name}@${VERSION} not served yet"; sleep 15
+          done
+          got=$(node -p "require(process.env.RUNNER_TEMP + '/pack.json')[0].integrity")
+          if [ "$got" != "$EXPECTED" ]; then
+            echo "::error::registry tarball integrity ${got} differs from the packed ${EXPECTED}"
+            exit 1
+          fi
+          test -f "$EVIDENCE/${TARBALL}"
+
+      # SBOMs of what ships: runtime dependencies only, read from the lockfile
+      # at the release commit (no install, no scripts).
+      - name: Generate SBOMs
+        id: sbom
+        env:
+          TARBALL: ${{ needs.publish.outputs.tarball }}
+        run: |
+          base="${TARBALL%.tgz}"
+          npm sbom --package-lock-only --omit dev --sbom-format cyclonedx > "$EVIDENCE/${base}.cdx.json"
+          npm sbom --package-lock-only --omit dev --sbom-format spdx > "$EVIDENCE/${base}.spdx.json"
+          echo "base=${base}" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        id: attest-provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/evidence/${{ needs.publish.outputs.tarball }}
+      - name: Attest CycloneDX SBOM
+        id: attest-cdx
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/evidence/${{ needs.publish.outputs.tarball }}
+          sbom-path: ${{ runner.temp }}/evidence/${{ steps.sbom.outputs.base }}.cdx.json
+      - name: Attest SPDX SBOM
+        id: attest-spdx
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/evidence/${{ needs.publish.outputs.tarball }}
+          sbom-path: ${{ runner.temp }}/evidence/${{ steps.sbom.outputs.base }}.spdx.json
+
+      # Scorecard's Signed-Releases check looks for *.sigstore.json release
+      # assets, and its SBOM check for an SBOM asset.
+      - name: Attach evidence to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+          BASE: ${{ steps.sbom.outputs.base }}
+          PROVENANCE_BUNDLE: ${{ steps.attest-provenance.outputs.bundle-path }}
+          CDX_BUNDLE: ${{ steps.attest-cdx.outputs.bundle-path }}
+          SPDX_BUNDLE: ${{ steps.attest-spdx.outputs.bundle-path }}
+        run: |
+          cp "$PROVENANCE_BUNDLE" "$EVIDENCE/${BASE}.tgz.provenance.sigstore.json"
+          cp "$CDX_BUNDLE" "$EVIDENCE/${BASE}.cdx.sigstore.json"
+          cp "$SPDX_BUNDLE" "$EVIDENCE/${BASE}.spdx.sigstore.json"
+          (cd "$EVIDENCE" && sha256sum -- * > "$RUNNER_TEMP/${BASE}.sha256") && mv "$RUNNER_TEMP/${BASE}.sha256" "$EVIDENCE/"
+          gh release upload "$TAG" "$EVIDENCE"/* --clobber --repo "$GITHUB_REPOSITORY"
+          {
+            echo "### Release evidence for ${TAG}"
+            echo
+            echo '```'
+            cat "$EVIDENCE/${BASE}.sha256"
+            echo '```'
+            echo
+            echo "Verify: \`gh attestation verify ${BASE}.tgz -R ${GITHUB_REPOSITORY}\` and \`npm audit signatures\`."
+          } >> "$GITHUB_STEP_SUMMARY"

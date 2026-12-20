@@ -1,0 +1,207 @@
+name: Verify release
+
+# Checks a published release from the outside, the way a consumer would:
+#
+#   1. npm registry signatures and the npm provenance attestation
+#      (`npm audit signatures` on a fresh install),
+#   2. the GitHub artifact attestations for the tarball and its SBOMs
+#      (`gh attestation verify`, pinned to release-please.yml as the signer),
+#   3. reproducibility: the tag rebuilt here packs to the registry's
+#      dist.integrity, byte for byte (scripts/verify-release.mjs).
+#
+# Any failure opens (or comments on) one issue per version.
+#
+# Untrusted input: workflow_run event fields and the dispatch input are never
+# interpolated into run: scripts. They go through env and are validated
+# (SHA / semver) before use.
+on:
+  workflow_run:
+    workflows: ["Release Please"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published version to verify, e.g. 0.7.0
+        required: true
+        type: string
+
+permissions: {}
+
+# Explicit bash gets -eo pipefail, so a failing command on the left of a pipe
+# (npm audit signatures | tee) fails the step.
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: verify-release-${{ github.event.workflow_run.head_sha || inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve the released version
+    # Only a successful Release Please run on this repository's main branch can
+    # have published anything.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve
+        id: resolve
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          semver='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            if ! [[ "$INPUT_VERSION" =~ $semver ]]; then
+              echo "::error::version input must be semver, e.g. 0.7.0"; exit 1
+            fi
+            git rev-parse -q --verify "refs/tags/v${INPUT_VERSION}" > /dev/null \
+              || { echo "::error::no tag v${INPUT_VERSION}"; exit 1; }
+            echo "version=${INPUT_VERSION}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::unexpected head_sha"; exit 1
+          fi
+          # Release Please runs on every push to main; it released only when
+          # the tag for the version at that commit points at that commit.
+          version=$(git show "${HEAD_SHA}:package.json" | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version")
+          if ! [[ "$version" =~ $semver ]]; then
+            echo "::error::package.json version is not semver"; exit 1
+          fi
+          tagged=$(git rev-parse -q --verify "refs/tags/v${version}^{commit}" || true)
+          if [ "$tagged" = "$HEAD_SHA" ]; then
+            echo "version=${version}" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No release at ${HEAD_SHA}; nothing to verify."
+          fi
+
+  verify:
+    name: Verify ${{ needs.resolve.outputs.version }}
+    needs: resolve
+    if: needs.resolve.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
+      PACKAGE: "@socket0/vault-sdk"
+    steps:
+      # The verification script comes from main; the source under test from the tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tools
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: v${{ needs.resolve.outputs.version }}
+          path: release
+          persist-credentials: false
+      # Same toolchain as the publish job: tarball bytes depend on the Node
+      # zlib, so another major can pack identical files into different bytes.
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+      - name: Use the same npm as the publish job
+        run: |
+          npm install -g npm@^11.5.1
+          npm --version
+
+      - name: Registry signatures and npm provenance
+        id: signatures
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir consumer && cd consumer
+          npm init -y > /dev/null
+          npm install --ignore-scripts --no-audit --no-fund "${PACKAGE}@${VERSION}"
+          npm audit signatures 2>&1 | tee audit.txt
+          # Both lines must be present: registry signature AND attestation.
+          grep -Eq "verified registry signature" audit.txt
+          grep -Eq "verified attestation" audit.txt
+
+      - name: GitHub artifact attestations
+        id: attestations
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNER: ${{ github.repository }}/.github/workflows/release-please.yml
+        run: |
+          mkdir registry && cd registry
+          npm pack "${PACKAGE}@${VERSION}" --json > pack.json
+          tarball=$(node -p "require('./pack.json')[0].filename")
+          gh attestation verify "$tarball" -R "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER"
+          gh attestation verify "$tarball" -R "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER" \
+            --predicate-type https://cyclonedx.org/bom
+          gh attestation verify "$tarball" -R "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER" \
+            --predicate-type https://spdx.dev/Document/v2.3
+
+      - name: Reproducibility (rebuild the tag, compare with the registry)
+        id: reproducible
+        continue-on-error: true
+        working-directory: release
+        run: node "$GITHUB_WORKSPACE/tools/scripts/verify-release.mjs" --version "$VERSION"
+
+      - name: Summary
+        env:
+          SIGNATURES: ${{ steps.signatures.outcome }}
+          ATTESTATIONS: ${{ steps.attestations.outcome }}
+          REPRODUCIBLE: ${{ steps.reproducible.outcome }}
+        run: |
+          {
+            echo "### Release verification: ${PACKAGE}@${VERSION}"
+            echo
+            echo "| Check | Result |"
+            echo "| --- | --- |"
+            echo "| npm registry signatures + provenance | ${SIGNATURES} |"
+            echo "| GitHub attestations (provenance, CycloneDX, SPDX) | ${ATTESTATIONS} |"
+            echo "| Rebuild from tag is byte-identical | ${REPRODUCIBLE} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for outcome in "$SIGNATURES" "$ATTESTATIONS" "$REPRODUCIBLE"; do
+            [ "$outcome" = "success" ] || exit 1
+          done
+
+  report:
+    name: Report a failed verification
+    needs: [resolve, verify]
+    if: failure() && needs.resolve.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Release verification failed for ${VERSION}"
+          body="Verification of \`@socket0/vault-sdk@${VERSION}\` failed: ${RUN_URL}
+
+          The run summary lists which check failed (registry signatures and provenance, GitHub attestations, or the byte-identical rebuild)."
+          number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"${title}\" in:title" \
+            --json number,title | jq -r --arg t "$title" '[.[] | select(.title == $t) | .number][0] // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "Failed again: ${RUN_URL}"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi
