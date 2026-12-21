@@ -12,6 +12,9 @@ jobs:
   release:
     name: Maintain the release PR and tag
     runs-on: ubuntu-latest
+    # The environment `release` holds the private key of the release app and
+    # lets only `main` read it.
+    environment: release
     permissions:
       contents: write
       pull-requests: write
@@ -43,8 +46,9 @@ jobs:
           manifest-file: .release-please-manifest.json
 
   # Publishing lives here rather than in its own `on: release` workflow because
-  # release-please cuts the release with GITHUB_TOKEN, and GitHub deliberately
-  # does not let events from that token start another workflow run. An
+  # release-please can cut the release with GITHUB_TOKEN (when the release app
+  # is not set up), and GitHub deliberately does not let events from that
+  # token start another workflow run. An
   # `on: release: [published]` workflow would therefore never fire — it would sit
   # green and idle forever. Chaining off this job's output is what actually runs.
   publish:

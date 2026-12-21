@@ -22,11 +22,12 @@ does not get its necessary checks. A token of a GitHub App starts them.
 4. On the same page, select `Generate a private key`. GitHub sends a
    `.pem` file to your computer.
 5. Select `Install App`. Install the GitHub App on `socketzero/vault-sdk` only.
-6. In `socketzero/vault-sdk`, open `Settings > Secrets and variables >
-   Actions`:
-   - On `Variables`, add `RELEASE_APP_CLIENT_ID` with the Client ID.
-   - On `Secrets`, add `RELEASE_APP_PRIVATE_KEY` with all the text of the
-     `.pem` file.
+6. In `socketzero/vault-sdk`, open `Settings > Environments > release`.
+   Only `main` can use this environment.
+   - In `Environment variables`, add `RELEASE_APP_CLIENT_ID` with the
+     `Client ID`.
+   - In `Environment secrets`, add `RELEASE_APP_PRIVATE_KEY` with all the
+     text of the `.pem` file.
 7. Remove the `.pem` file from your computer.
 
 ## Check
@@ -40,3 +41,10 @@ does not get its necessary checks. A token of a GitHub App starts them.
 
 Remove the value `RELEASE_APP_CLIENT_ID`. Then the workflow uses
 `GITHUB_TOKEN` again.
+
+## If the token step fails
+
+If `RELEASE_APP_CLIENT_ID` has a value but the key is incorrect or GitHub
+revoked it, the step "Get a token of the release app" fails. Then
+release-please makes no release PR and no release. Write a new key in the
+secret, or remove the value `RELEASE_APP_CLIENT_ID`.

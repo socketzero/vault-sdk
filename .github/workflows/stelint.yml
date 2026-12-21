@@ -17,6 +17,8 @@ permissions: {}
 
 env:
   STELINT_VERSION: v0.9.0
+  # uv puts the Python of the Stanza venv here, so the cache below holds it.
+  UV_PYTHON_INSTALL_DIR: /home/runner/.stelint/uv-python
   STELINT_SHA256: 31ccfa7891e1198e8c45daa1aef4fc956e95d532e639557fd8fc2443cb61d0b7
 
 jobs:
@@ -47,12 +49,21 @@ jobs:
       - id: stanza
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.stelint/stanza
-          key: stanza-${{ runner.os }}-stelint-${{ env.STELINT_VERSION }}
+          path: |
+            ~/.stelint/stanza
+            ~/.stelint/uv-python
+          key: stanza-v2-${{ runner.os }}-stelint-${{ env.STELINT_VERSION }}
 
+      # The venv needs its interpreter. If the cache does not give it, install
+      # Stanza again.
       - name: Install Stanza
-        if: steps.stanza.outputs.cache-hit != 'true'
-        run: stelint model update
+        run: |
+          if [ -x "$HOME/.stelint/stanza/python/bin/python" ] \
+            && "$HOME/.stelint/stanza/python/bin/python" -c "import stanza"; then
+            echo "Stanza from the cache"
+          else
+            stelint model update
+          fi
 
       - name: Check
         run: scripts/stelint-ci.sh --baseline stelint-baseline.json

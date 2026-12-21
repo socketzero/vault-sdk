@@ -186,7 +186,9 @@ jobs:
       - name: Assert the built package imports and works
         run: |
           npm pack --silent > /dev/null
-          tgz=$(ls "$GITHUB_WORKSPACE"/socket0-vault-sdk-*.tgz)
+          shopt -s nullglob; tgzs=("$GITHUB_WORKSPACE"/socket0-vault-sdk-*.tgz)
+          [ "${#tgzs[@]}" -eq 1 ] || { echo "::error::expected one tarball, found ${#tgzs[@]}"; exit 1; }
+          tgz="${tgzs[0]}"
           version=$(node -p "require('./package.json').version")
           integrity="sha512-$(openssl dgst -sha512 -binary "$tgz" | base64 -w0)"
           mkdir -p /tmp/consumer
