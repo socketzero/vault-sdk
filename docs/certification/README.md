@@ -48,6 +48,7 @@ Rules this folder follows:
 | 10 | Honest FIPS statement | AES-GCM and HKDF run in a validated module on Node | $0 | [fips-statement](fips-statement.md) | to do |
 | 11 | PQ-readiness statement | precise, defensible PQ claim | $0 | [pq-statement](pq-statement.md) | to do |
 | 13 | OpenSSF Best Practices (passing + Baseline-1) | self-certified against ~67 criteria | $0 | [best-practices-badge](best-practices-badge.md) | to do |
+| 13a | Release GitHub App token | the release PR runs CI and CodeQL | $0 | [release-app-token](release-app-token.md) | to do |
 | 19 | Spec + threat model + review request | open expert scrutiny; lever on audit price | $0 | [spec-and-threat-model](spec-and-threat-model.md) | to do |
 | 20 | Verifpal → ProVerif model | symbolic secrecy and binding properties | $0 tools | [formal-model](formal-model.md) | to do |
 | 21 | EU CRA manufacturer readiness | legal market access in the EU | internal effort | [eu-cra](eu-cra.md) | Art. 14 live since 2026-09-11 |

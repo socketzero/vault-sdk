@@ -127,38 +127,46 @@ jobs:
           persist-credentials: false
       # Same toolchain as the publish job: tarball bytes depend on the Node
       # zlib and the npm packer. The evidence job attaches the versions publish
-      # used as <name>-<v>.toolchain.json; releases before that fall back to
-      # Node 22 and the newest npm 11.
+      # used as <name>-<v>.toolchain.json.
+      #
+      # The publish job uses the npm of its Node. Thus the same Node version
+      # gives the same npm. If a release has no toolchain file, this job uses
+      # Node 22. Releases up to 0.8.0 installed a different npm. For these
+      # releases, the new build can be different, and allow_content_match can
+      # be necessary.
       - name: Read the publish toolchain
         id: toolchain
         working-directory: ${{ runner.temp }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          node_major=22; npm_spec="^11.5.1"
+          node_version=22; npm_expected=""
           mkdir toolchain
           if gh release download "v${VERSION}" -R "$GITHUB_REPOSITORY" -p '*.toolchain.json' -D toolchain 2>/dev/null; then
             file=$(ls toolchain/*.toolchain.json | head -n1)
             node_v=$(jq -r .node "$file"); npm_v=$(jq -r .npm "$file")
             if [[ "$node_v" =~ ^v([0-9]+)\.[0-9]+\.[0-9]+$ ]] && [[ "$npm_v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              node_major="${node_v#v}"; node_major="${node_major%%.*}"; npm_spec="$npm_v"
+              node_version="${node_v#v}"; npm_expected="$npm_v"
             else
               echo "::warning::toolchain file is malformed; using defaults"
             fi
           else
-            echo "::notice::v${VERSION} has no toolchain record; using Node ${node_major} and npm ${npm_spec}"
+            echo "::notice::v${VERSION} has no toolchain record; using Node ${node_version} and its npm"
           fi
-          echo "node_major=${node_major}" >> "$GITHUB_OUTPUT"
-          echo "npm=${npm_spec}" >> "$GITHUB_OUTPUT"
+          echo "node_version=${node_version}" >> "$GITHUB_OUTPUT"
+          echo "npm=${npm_expected}" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ steps.toolchain.outputs.node_major }}
-      - name: Use the same npm as the publish job
+          node-version: ${{ steps.toolchain.outputs.node_version }}
+      - name: Compare npm with the publish job
         env:
-          NPM_SPEC: ${{ steps.toolchain.outputs.npm }}
+          NPM_EXPECTED: ${{ steps.toolchain.outputs.npm }}
         run: |
-          npm install -g "npm@${NPM_SPEC}"
-          npm --version
+          v=$(npm --version)
+          echo "npm ${v}"
+          if [ -n "$NPM_EXPECTED" ] && [ "$v" != "$NPM_EXPECTED" ]; then
+            echo "::warning::publish used npm ${NPM_EXPECTED}, this Node bundles ${v}; the rebuild may differ in bytes"
+          fi
 
       - name: Registry signatures and npm provenance
         id: signatures
@@ -166,8 +174,14 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           mkdir consumer && cd consumer
-          npm init -y > /dev/null
-          npm install --ignore-scripts --no-audit --no-fund "${PACKAGE}@${VERSION}"
+          # A lockfile with the registry's integrity, then `npm ci`: the
+          # install is pinned, and a tarball that differs from the registry
+          # metadata fails with EINTEGRITY.
+          npm view "${PACKAGE}@${VERSION}" dist --json > dist.json
+          tarball=$(node -p "require('./dist.json').tarball")
+          integrity=$(node -p "require('./dist.json').integrity")
+          node "$GITHUB_WORKSPACE/tools/scripts/consumer-lock.mjs" . "$PACKAGE" "$VERSION" "$tarball" "$integrity"
+          npm ci --ignore-scripts --no-audit --no-fund
           npm audit signatures 2>&1 | tee audit.txt
           # Both lines must be present: registry signature AND attestation.
           grep -Eq "verified registry signature" audit.txt

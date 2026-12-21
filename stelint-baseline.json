@@ -134,19 +134,7 @@
   {
     "path": ".github/workflows/release-please.yml",
     "rule_id": "sentence-length",
-    "sentence_text": "Node 22 ships an npm older than the 11.5.1 that understands OIDC trusted publishing, so pin a new enough CLI explicitly.",
-    "count": 1
-  },
-  {
-    "path": ".github/workflows/release-please.yml",
-    "rule_id": "sentence-length",
     "sentence_text": "Pack once and publish that tarball, so the file attested and attached to the GitHub release below is byte-for-byte the file on the registry.",
-    "count": 1
-  },
-  {
-    "path": ".github/workflows/release-please.yml",
-    "rule_id": "sentence-length",
-    "sentence_text": "Publishing lives here rather than in its own `on: release` workflow because release-please cuts the release with GITHUB_TOKEN, and GitHub deliberately does not let events from that token start another workflow run.",
     "count": 1
   },
   {
@@ -183,12 +171,6 @@
     "path": ".github/workflows/verify-release.yml",
     "rule_id": "ing-form",
     "sentence_text": "Explicit bash gets -eo pipefail, so a failing command on the left of a pipe (npm audit signatures | tee) fails the step.",
-    "count": 1
-  },
-  {
-    "path": ".github/workflows/verify-release.yml",
-    "rule_id": "semicolon",
-    "sentence_text": "The evidence job attaches the versions publish used as <name>-<v>.toolchain.json; releases before that fall back to Node 22 and the newest npm 11.",
     "count": 1
   },
   {
