@@ -35,3 +35,5 @@ These terms apply only to the files of `docs/certification/**`,
 | to pack | To make the tarball of a package. |
 | prepack | The script of `package.json` that npm runs before it packs the tarball. |
 | tag | The name of git for one commit. Each release has a tag. |
+| attest job | The job of `build-and-attest.yml` that signs the provenance attestation. It runs no code of the package. |
+| evidence job | The job of `release-please.yml` that signs the SBOM attestations and attaches the release files. |

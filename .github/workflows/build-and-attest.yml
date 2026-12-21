@@ -4,14 +4,19 @@ name: Build and attest
 #
 # This file is a reusable workflow. `release-please.yml` calls it, and it has
 # no inputs. Thus the caller cannot change the steps, the source or the tools
-# of the build. The job builds the commit of the workflow run. It packs the
-# tarball and signs a provenance attestation for it. The certificate of that
-# attestation gives this file as the signer workflow.
+# of the build. The workflow has two jobs:
 #
-# The job does not publish. The caller gets the tarball from the artifact,
-# compares its SHA-256 with the output of this job, and publishes that file.
-# docs/certification/slsa-build-l3.md tells how a consumer verifies the
-# attestation. GitHub gives this procedure for SLSA Build Level 3:
+# - The build job builds the commit of the workflow run and packs the
+#   tarball. It runs the code of the dependencies, thus it has only the
+#   permission `contents: read`. It cannot get an OIDC token.
+# - The attest job runs no code of the package. It compares the SHA-256 of
+#   the tarball with the output of the build job. Then it signs a provenance
+#   attestation for the tarball. The certificate of that attestation gives
+#   this file as the signer workflow.
+#
+# The workflow does not publish. docs/certification/slsa-build-l3.md tells
+# how a consumer verifies the attestation. GitHub gives this procedure for
+# SLSA Build Level 3:
 # https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/increase-security-rating
 on:
   workflow_call:
@@ -35,20 +40,21 @@ on:
         description: The npm version of the build.
         value: ${{ jobs.build.outputs.npm_version }}
       artifact:
-        description: The name of the artifact that holds the tarball and its provenance bundle.
+        description: The name of the artifact that holds the tarball.
         value: ${{ jobs.build.outputs.artifact }}
+      provenance_artifact:
+        description: The name of the artifact that holds the provenance bundle.
+        value: ${{ jobs.attest.outputs.artifact }}
 
 permissions: {}
 
 jobs:
   build:
-    name: Build, pack and attest
+    name: Build and pack
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
-      id-token: write # the Sigstore certificate of the attestation
-      attestations: write # store the attestation on the repository
     outputs:
       version: ${{ steps.pack.outputs.version }}
       tarball: ${{ steps.pack.outputs.tarball }}
@@ -62,6 +68,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The release tag must point to the commit of the workflow run. This
+      # step runs before `npm ci`, thus no code of a dependency runs before it.
+      - name: Check the release tag
+        run: |
+          version=$(node -p "require('./package.json').version")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
+            || { echo "::error::bad version"; exit 1; }
+          git fetch --no-tags --depth=1 origin "+refs/tags/v${version}:refs/tags/v${version}" \
+            || { echo "::error::no tag v${version}"; exit 1; }
+          tagged=$(git rev-parse "refs/tags/v${version}^{commit}")
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::tag v${version} is ${tagged}, not the commit ${GITHUB_SHA} of this run"
+            exit 1
+          fi
+
       # No cache: the data of a cache comes from a different workflow run.
       # The release build uses only the lockfile and the registry.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -99,20 +121,60 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Packed ${tarball} (sha256 ${sha256}) with node ${node_version}, npm ${npm_version}." >> "$GITHUB_STEP_SUMMARY"
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.pack.outputs.artifact }}
+          path: ${{ runner.temp }}/dist/${{ steps.pack.outputs.tarball }}
+          if-no-files-found: error
+          retention-days: 7
+
+  attest:
+    name: Attest
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # the Sigstore certificate of the attestation
+      attestations: write # store the attestation on the repository
+    outputs:
+      artifact: ${{ steps.names.outputs.artifact }}
+    steps:
+      # This job gets no source and installs no dependencies. It runs no code
+      # of the package.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: ${{ runner.temp }}/dist
+
+      - name: Check the tarball
+        id: names
+        env:
+          TARBALL: ${{ needs.build.outputs.tarball }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          [[ "$TARBALL" =~ ^[a-z0-9-]+-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\.tgz$ ]] \
+            || { echo "::error::bad tarball name"; exit 1; }
+          [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::bad sha256"; exit 1; }
+          echo "${SHA256}  ${RUNNER_TEMP}/dist/${TARBALL}" | sha256sum -c -
+          echo "artifact=release-provenance-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
       - name: Attest build provenance
         id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: ${{ runner.temp }}/dist/${{ steps.pack.outputs.tarball }}
+          subject-path: ${{ runner.temp }}/dist/${{ needs.build.outputs.tarball }}
 
-      - name: Add the provenance bundle to the artifact files
+      - name: Copy the provenance bundle
         env:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
-        run: cp "$BUNDLE" "$RUNNER_TEMP/dist/provenance.sigstore.json"
+        run: |
+          mkdir -p "$RUNNER_TEMP/provenance"
+          cp "$BUNDLE" "$RUNNER_TEMP/provenance/provenance.sigstore.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ steps.pack.outputs.artifact }}
-          path: ${{ runner.temp }}/dist/
+          name: ${{ steps.names.outputs.artifact }}
+          path: ${{ runner.temp }}/provenance/provenance.sigstore.json
           if-no-files-found: error
           retention-days: 7
