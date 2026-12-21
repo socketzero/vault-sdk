@@ -2,6 +2,7 @@
 
 **When:** now. **Who:** a maintainer, on bestpractices.dev. **Cost:** $0, 3–6 hours.
 Source: <https://www.bestpractices.dev/en>. It is self-certification: "mostly self-assertions".
+Answer sheet: [best-practices-answers.md](best-practices-answers.md).
 
 ## Steps
 
