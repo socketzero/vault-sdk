@@ -131,9 +131,9 @@ is SUGGESTED.
 
 ## Unmet: what to add before submitting
 
-1. `interact` (MUST): add `CONTRIBUTING.md`. Link it from the README. It
-   tells how to report a bug (GitHub issues), how to send a change (pull
-   request) and where to report a vulnerability (SECURITY.md).
+1. `interact` (MUST): add `CONTRIBUTING.md`. Link it from the README. The
+   file tells how to report a bug (GitHub issues). It tells how to send a
+   change (pull request). It links SECURITY.md for a vulnerability.
 2. `static_analysis_fixed` (MUST): triage CodeQL alerts 10, 11, 13, 14, 15
    and 16. Fix each one. Or dismiss it with a reason. Alert 10 is in shipped
    code (`src/registrar-http.ts`, line 96). The others are in `scripts/` and
