@@ -21,9 +21,24 @@ jobs:
       # tag_name, not .--tag_name (setPathOutput in its src/index.ts).
       tag: ${{ steps.release.outputs.tag_name }}
     steps:
+      # GitHub starts no workflow for a pull request that GITHUB_TOKEN opens.
+      # Thus the release PR gets no CI and no CodeQL. A token of the release
+      # GitHub App starts them. If RELEASE_APP_CLIENT_ID has no value, the
+      # job uses GITHUB_TOKEN. docs/certification/release-app-token.md
+      # gives the steps.
+      - name: Get a token of the release app
+        id: app-token
+        if: vars.RELEASE_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
       - uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
         id: release
         with:
+          token: ${{ steps.app-token.outputs.token || github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
@@ -52,17 +67,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          # Trusted publishing needs Node >= 22.14.0.
-          node-version: "22"
+          # npm 11.5.1 is the first npm that can do trusted publishing with
+          # OIDC. Node 24.5 and each newer Node 24 contain npm 11.5.1 or a
+          # newer npm. Thus this job uses the npm of Node, and does not
+          # install npm. Then the job of verify-release.yml gets the same npm
+          # from the Node version.
+          node-version: "24"
           cache: npm
           registry-url: https://registry.npmjs.org
 
-      # Node 22 ships an npm older than the 11.5.1 that understands OIDC
-      # trusted publishing, so pin a new enough CLI explicitly.
-      - name: Use an npm that supports trusted publishing
+      - name: Check the bundled npm supports trusted publishing
         run: |
-          npm install -g npm@^11.5.1
-          npm --version
+          v=$(npm --version)
+          node -e '
+            const [a, b, c] = process.argv[1].split(".").map(Number);
+            const ok = a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1)));
+            if (!ok) { console.error(`npm ${process.argv[1]} is older than 11.5.1`); process.exit(1); }
+          ' "$v"
+          echo "npm ${v}"
 
       # Two conditions, both self-clearing, so this never fails a release for a
       # reason nobody has acted on yet:
@@ -245,8 +267,8 @@ jobs:
           subject-path: ${{ runner.temp }}/evidence/${{ steps.fetch.outputs.tarball }}
           sbom-path: ${{ runner.temp }}/evidence/${{ steps.sbom.outputs.base }}.spdx.json
 
-      # Scorecard's Signed-Releases check looks for *.sigstore.json release
-      # assets, and its SBOM check for an SBOM asset.
+      # Scorecard's `Signed-Releases` check looks for *.sigstore.json release
+      # files and *.intoto.jsonl provenance, and its SBOM check for an SBOM.
       - name: Attach evidence to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -263,6 +285,9 @@ jobs:
           [[ "$NPM_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::bad npm version"; exit 1; }
           printf '{"node":"%s","npm":"%s"}\n' "$NODE_VERSION" "$NPM_VERSION" > "$EVIDENCE/${BASE}.toolchain.json"
           cp "$PROVENANCE_BUNDLE" "$EVIDENCE/${BASE}.tgz.provenance.sigstore.json"
+          # The same SLSA provenance as a DSSE envelope on one line, the
+          # *.intoto.jsonl form that Scorecard's Signed-Releases check reads.
+          jq -ce .dsseEnvelope "$PROVENANCE_BUNDLE" > "$EVIDENCE/${BASE}.intoto.jsonl"
           cp "$CDX_BUNDLE" "$EVIDENCE/${BASE}.cdx.sigstore.json"
           cp "$SPDX_BUNDLE" "$EVIDENCE/${BASE}.spdx.sigstore.json"
           (cd "$EVIDENCE" && sha256sum -- * > "$RUNNER_TEMP/${BASE}.sha256") && mv "$RUNNER_TEMP/${BASE}.sha256" "$EVIDENCE/"

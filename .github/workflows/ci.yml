@@ -186,9 +186,13 @@ jobs:
       - name: Assert the built package imports and works
         run: |
           npm pack --silent > /dev/null
-          mkdir -p /tmp/consumer && cd /tmp/consumer
-          npm init -y > /dev/null
-          npm install --no-save "$GITHUB_WORKSPACE"/socket0-vault-sdk-*.tgz > /dev/null
+          tgz=$(ls "$GITHUB_WORKSPACE"/socket0-vault-sdk-*.tgz)
+          version=$(node -p "require('./package.json').version")
+          integrity="sha512-$(openssl dgst -sha512 -binary "$tgz" | base64 -w0)"
+          mkdir -p /tmp/consumer
+          node scripts/consumer-lock.mjs /tmp/consumer @socket0/vault-sdk "$version" "file:$tgz" "$integrity"
+          cd /tmp/consumer
+          npm ci --ignore-scripts --no-audit --no-fund > /dev/null
           node --input-type=module <<'JS'
           import { generateGroup, seal, open, fieldAssociatedData, layout } from "@socket0/vault-sdk";
           const pair = await generateGroup();

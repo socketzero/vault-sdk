@@ -67,3 +67,4 @@ applies to each file.
 | tarball | The compressed file of an npm package. |
 | vulnerability | A defect that an attacker can use. |
 | workflow | A file of GitHub that runs steps when a person pushes a commit or opens a PR. |
+| trusted publishing | The npm method that lets a workflow publish a package with OIDC, without a token. |
