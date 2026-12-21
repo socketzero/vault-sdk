@@ -1,0 +1,118 @@
+name: Build and attest
+
+# The release build of the npm package, for SLSA Build Level 3.
+#
+# This file is a reusable workflow. `release-please.yml` calls it, and it has
+# no inputs. Thus the caller cannot change the steps, the source or the tools
+# of the build. The job builds the commit of the workflow run. It packs the
+# tarball and signs a provenance attestation for it. The certificate of that
+# attestation gives this file as the signer workflow.
+#
+# The job does not publish. The caller gets the tarball from the artifact,
+# compares its SHA-256 with the output of this job, and publishes that file.
+# docs/certification/slsa-build-l3.md tells how a consumer verifies the
+# attestation. GitHub gives this procedure for SLSA Build Level 3:
+# https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/increase-security-rating
+on:
+  workflow_call:
+    outputs:
+      version:
+        description: The version of the package in the tarball.
+        value: ${{ jobs.build.outputs.version }}
+      tarball:
+        description: The file name of the tarball.
+        value: ${{ jobs.build.outputs.tarball }}
+      integrity:
+        description: The sha512 integrity of the tarball, as npm writes it.
+        value: ${{ jobs.build.outputs.integrity }}
+      sha256:
+        description: The SHA-256 of the tarball, in hex.
+        value: ${{ jobs.build.outputs.sha256 }}
+      node_version:
+        description: The Node version of the build.
+        value: ${{ jobs.build.outputs.node_version }}
+      npm_version:
+        description: The npm version of the build.
+        value: ${{ jobs.build.outputs.npm_version }}
+      artifact:
+        description: The name of the artifact that holds the tarball and its provenance bundle.
+        value: ${{ jobs.build.outputs.artifact }}
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build, pack and attest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # the Sigstore certificate of the attestation
+      attestations: write # store the attestation on the repository
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+      tarball: ${{ steps.pack.outputs.tarball }}
+      integrity: ${{ steps.pack.outputs.integrity }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+      node_version: ${{ steps.pack.outputs.node_version }}
+      npm_version: ${{ steps.pack.outputs.npm_version }}
+      artifact: ${{ steps.pack.outputs.artifact }}
+    steps:
+      # The commit of the workflow run. The caller gives no other commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No cache: the data of a cache comes from a different workflow run.
+      # The release build uses only the lockfile and the registry.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Install
+        run: npm ci
+
+      - name: Verify before the pack
+        run: npm run check
+
+      # `npm pack` runs prepack, and prepack builds the package. The caller
+      # publishes this tarball and runs no package scripts.
+      - name: Pack
+        id: pack
+        run: |
+          mkdir -p "$RUNNER_TEMP/dist"
+          npm pack --json --pack-destination "$RUNNER_TEMP/dist" > "$RUNNER_TEMP/pack.json"
+          node -e '
+            const [p] = require(process.argv[1]);
+            const out = [`version=${p.version}`, `tarball=${p.filename}`, `integrity=${p.integrity}`];
+            require("fs").appendFileSync(process.env.GITHUB_OUTPUT, out.join("\n") + "\n");
+          ' "$RUNNER_TEMP/pack.json"
+          tarball=$(node -p "require(process.argv[1])[0].filename" "$RUNNER_TEMP/pack.json")
+          sha256=$(sha256sum "$RUNNER_TEMP/dist/${tarball}" | cut -d' ' -f1)
+          # The bytes of the tarball come from the zlib of Node and from npm.
+          # verify-release.yml builds again with the same versions.
+          node_version=$(node --version); npm_version=$(npm --version)
+          {
+            echo "sha256=${sha256}"
+            echo "node_version=${node_version}"
+            echo "npm_version=${npm_version}"
+            echo "artifact=release-tarball-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Packed ${tarball} (sha256 ${sha256}) with node ${node_version}, npm ${npm_version}." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest build provenance
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/dist/${{ steps.pack.outputs.tarball }}
+
+      - name: Add the provenance bundle to the artifact files
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" "$RUNNER_TEMP/dist/provenance.sigstore.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.pack.outputs.artifact }}
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          retention-days: 7

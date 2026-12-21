@@ -35,7 +35,7 @@ Rules this folder follows:
 | 15 | fast-check property tests | composition invariants | $0 | CI | PR3 |
 | 16 | Reproducible-build check | tarball rebuildable from source | $0 | release evidence workflow | PR2 |
 | 17 | Differential test vs second implementation | independent implementation, same bytes | $0 | CI | later PR |
-| 18 | SLSA Build L3 (reusable workflow) | build isolated from the caller | $0 | own PR | later (own PR) |
+| 18 | SLSA Build L3 (reusable workflow) | build isolated from the caller | $0 | `build-and-attest.yml`, [document](slsa-build-l3.md) | from the next release, after `verify-release.yml` passes for it |
 
 ### 2. Free · human (a person clicks, writes or applies)
 
@@ -97,7 +97,9 @@ ISO 27001 is covered in [iso-27001-and-soc2](iso-27001-and-soc2.md); its cost wa
 
 ## Files
 
-- Workflows: `.github/workflows/codeql.yml`, `scorecard.yml`, `crypto-paths.yml`, `settings-drift.yml`
+- Workflows: `.github/workflows/codeql.yml`, `scorecard.yml`,
+  `crypto-paths.yml`, `settings-drift.yml`, `release-please.yml`,
+  `build-and-attest.yml`, `verify-release.yml`
 - Config: `.github/dependabot.yml`, `.github/crypto-paths.txt`
 - Scripts: `scripts/repo-settings.sh` (`apply` / `verify`), `scripts/classify-paths.sh`
 - Source of the numbers: the research report "Vault SDK certification and attestation" (2026-12-20).

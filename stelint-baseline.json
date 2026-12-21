@@ -97,50 +97,8 @@
   },
   {
     "path": ".github/workflows/release-please.yml",
-    "rule_id": "ing-form",
-    "sentence_text": "`npm pack` runs prepack (the build); publishing a tarball runs no lifecycle scripts, so nothing is rebuilt between the two.",
-    "count": 1
-  },
-  {
-    "path": ".github/workflows/release-please.yml",
-    "rule_id": "semicolon",
-    "sentence_text": "Informational, from the publish job; format-checked before use.",
-    "count": 1
-  },
-  {
-    "path": ".github/workflows/release-please.yml",
-    "rule_id": "semicolon",
-    "sentence_text": "It takes name and version from the release tag, downloads the tarball from the registry and checks it against the registry's dist.integrity; the publish job's outputs are only a cross-check.",
-    "count": 1
-  },
-  {
-    "path": ".github/workflows/release-please.yml",
     "rule_id": "semicolon",
     "sentence_text": "Runs on pushes to main only; nothing here consumes untrusted event text.",
-    "count": 1
-  },
-  {
-    "path": ".github/workflows/release-please.yml",
-    "rule_id": "semicolon",
-    "sentence_text": "`npm pack` runs prepack (the build); publishing a tarball runs no lifecycle scripts, so nothing is rebuilt between the two.",
-    "count": 1
-  },
-  {
-    "path": ".github/workflows/release-please.yml",
-    "rule_id": "sentence-length",
-    "sentence_text": "It takes name and version from the release tag, downloads the tarball from the registry and checks it against the registry's dist.integrity; the publish job's outputs are only a cross-check.",
-    "count": 1
-  },
-  {
-    "path": ".github/workflows/release-please.yml",
-    "rule_id": "sentence-length",
-    "sentence_text": "Pack once and publish that tarball, so the file attested and attached to the GitHub release below is byte-for-byte the file on the registry.",
-    "count": 1
-  },
-  {
-    "path": ".github/workflows/release-please.yml",
-    "rule_id": "sentence-length",
-    "sentence_text": "The publish job runs devDependencies, so nothing it outputs is trusted here: name, version and the expected digest come from the release tag and the registry.",
     "count": 1
   },
   {
@@ -993,12 +951,6 @@
     "path": "docs/certification/README.md",
     "rule_id": "line-width",
     "sentence_text": "Where a regime has both, the EU one is listed first.",
-    "count": 1
-  },
-  {
-    "path": "docs/certification/README.md",
-    "rule_id": "line-width",
-    "sentence_text": "Workflows: `.github/workflows/codeql.yml`, `scorecard.yml`, `crypto-paths.yml`, `settings-drift.yml`",
     "count": 1
   },
   {
