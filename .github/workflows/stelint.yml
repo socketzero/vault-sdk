@@ -1,0 +1,58 @@
+name: stelint
+
+# Checks the comments and the Markdown documents with stelint. CI has no
+# ASD-STE100 word list, thus scripts/stelint-ci.sh turns off the rule
+# `vocabulary`. stelint-baseline.json holds the diagnostics from before
+# stelint.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: stelint-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  STELINT_VERSION: v0.9.0
+  STELINT_SHA256: 31ccfa7891e1198e8c45daa1aef4fc956e95d532e639557fd8fc2443cb61d0b7
+
+jobs:
+  stelint:
+    name: stelint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install stelint
+        run: |
+          asset=stelint-x86_64-unknown-linux-musl.tar.gz
+          base=https://github.com/serejke/stelint-dist/releases/download
+          curl -fsSL -o "$RUNNER_TEMP/$asset" "$base/$STELINT_VERSION/$asset"
+          echo "$STELINT_SHA256  $RUNNER_TEMP/$asset" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf "$RUNNER_TEMP/$asset" -C "$HOME/.local/bin" stelint
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      # The Stanza model is approximately 1 GB. The cache keeps it.
+      - id: stanza
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.stelint/stanza
+          key: stanza-${{ runner.os }}-stelint-${{ env.STELINT_VERSION }}
+
+      - name: Install Stanza
+        if: steps.stanza.outputs.cache-hit != 'true'
+        run: stelint model update
+
+      - name: Check
+        run: scripts/stelint-ci.sh --baseline stelint-baseline.json

@@ -1,0 +1,113 @@
+# The words of security certification and of money that the documents use.
+
+[[entry]]
+word = "company"
+pos = "n"
+approved = true
+forms = ["companies"]
+
+[[entry]]
+word = "certification"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "law"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "government"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "standard"
+pos = "n"
+approved = true
+forms = ["standards"]
+
+[[entry]]
+word = "foundation"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "agreement"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "union"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "country"
+pos = "n"
+approved = true
+forms = ["countries"]
+
+[[entry]]
+word = "audit"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "auditor"
+pos = "n"
+approved = true
+forms = ["auditors"]
+
+[[entry]]
+word = "vendor"
+pos = "n"
+approved = true
+forms = ["vendors"]
+
+[[entry]]
+word = "customer"
+pos = "n"
+approved = true
+forms = ["customers"]
+
+[[entry]]
+word = "price"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "budget"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "grant"
+pos = "n"
+approved = true
+forms = ["grants"]
+
+[[entry]]
+word = "european"
+pos = "adj"
+approved = true
+
+[[entry]]
+word = "quantum"
+pos = "adj"
+approved = true
+
+[[entry]]
+word = "money"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "america"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "united states"
+pos = "n"
+approved = true

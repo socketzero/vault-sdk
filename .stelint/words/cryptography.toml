@@ -1,0 +1,454 @@
+# The words of cryptography and of TypeScript that this project uses.
+# stelint reads this file and the ASD-STE100 word list.
+
+[[entry]]
+word = "attest"
+pos = "v"
+approved = true
+forms = ["attests", "attested"]
+
+[[entry]]
+word = "authenticate"
+pos = "v"
+approved = true
+forms = ["authenticates", "authenticated"]
+
+[[entry]]
+word = "corrupt"
+pos = "v"
+approved = true
+forms = ["corrupts", "corrupted"]
+
+[[entry]]
+word = "decapsulate"
+pos = "v"
+approved = true
+forms = ["decapsulates", "decapsulated"]
+
+[[entry]]
+word = "decode"
+pos = "v"
+approved = true
+forms = ["decodes", "decoded"]
+
+[[entry]]
+word = "decrypt"
+pos = "v"
+approved = true
+forms = ["decrypts", "decrypted"]
+
+[[entry]]
+word = "derive"
+pos = "v"
+approved = true
+forms = ["derives", "derived"]
+
+[[entry]]
+word = "encapsulate"
+pos = "v"
+approved = true
+forms = ["encapsulates", "encapsulated"]
+
+[[entry]]
+word = "encode"
+pos = "v"
+approved = true
+forms = ["encodes", "encoded"]
+
+[[entry]]
+word = "encrypt"
+pos = "v"
+approved = true
+forms = ["encrypts", "encrypted"]
+
+[[entry]]
+word = "forge"
+pos = "v"
+approved = true
+forms = ["forges", "forged"]
+
+[[entry]]
+word = "hash"
+pos = "v"
+approved = true
+forms = ["hashes", "hashed"]
+
+[[entry]]
+word = "parse"
+pos = "v"
+approved = true
+forms = ["parses", "parsed"]
+
+[[entry]]
+word = "revoke"
+pos = "v"
+approved = true
+forms = ["revokes", "revoked"]
+
+[[entry]]
+word = "rotate"
+pos = "v"
+approved = true
+forms = ["rotates", "rotated"]
+
+[[entry]]
+word = "seal"
+pos = "v"
+approved = true
+forms = ["seals", "sealed"]
+
+[[entry]]
+word = "serialize"
+pos = "v"
+approved = true
+forms = ["serializes", "serialized"]
+
+[[entry]]
+word = "sign"
+pos = "v"
+approved = true
+forms = ["signs", "signed"]
+
+[[entry]]
+word = "tamper"
+pos = "v"
+approved = true
+forms = ["tampers", "tampered"]
+
+[[entry]]
+word = "throw"
+pos = "v"
+approved = true
+forms = ["throws", "threw", "thrown"]
+
+[[entry]]
+word = "truncate"
+pos = "v"
+approved = true
+forms = ["truncates", "truncated"]
+
+[[entry]]
+word = "verify"
+pos = "v"
+approved = true
+forms = ["verifies", "verified"]
+
+[[entry]]
+word = "assertion"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "attack"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "attacker"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "browser"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "callback"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "certificate"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "changelog"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "checksum"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "cipher"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "collision"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "commit"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "confidentiality"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "corruption"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "coverage"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "cryptography"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "decapsulation"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "decoding"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "decryption"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "defect"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "derivation"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "encapsulation"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "encoding"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "encryption"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "entropy"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "exception"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "fixture"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "forgery"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "hash"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "identifier"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "integrity"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "javascript"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "mock"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "nist"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "padding"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "promise"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "randomness"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "registry"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "repository"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "rfc"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "runtime"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "scalar"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "security"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "signature"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "stub"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "timestamp"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "typescript"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "async"
+pos = "adj"
+approved = true
+
+[[entry]]
+word = "binary"
+pos = "adj"
+approved = true
+
+[[entry]]
+word = "canonical"
+pos = "adj"
+approved = true
+
+[[entry]]
+word = "constant-time"
+pos = "adj"
+approved = true
+
+[[entry]]
+word = "cryptographic"
+pos = "adj"
+approved = true
+
+[[entry]]
+word = "deterministic"
+pos = "adj"
+approved = true
+
+[[entry]]
+word = "ephemeral"
+pos = "adj"
+approved = true
+
+[[entry]]
+word = "hybrid"
+pos = "adj"
+approved = true
+
+[[entry]]
+word = "immutable"
+pos = "adj"
+approved = true
+
+[[entry]]
+word = "keyed"
+pos = "adj"
+approved = true
+
+[[entry]]
+word = "low-order"
+pos = "adj"
+approved = true
+
+[[entry]]
+word = "malformed"
+pos = "adj"
+approved = true
+
+[[entry]]
+word = "mutable"
+pos = "adj"
+approved = true
+
+[[entry]]
+word = "post-quantum"
+pos = "adj"
+approved = true
+
+[[entry]]
+word = "secret"
+pos = "adj"
+approved = true
+
+[[entry]]
+word = "unkeyed"
+pos = "adj"
+approved = true
+
+[[entry]]
+word = "sender"
+pos = "n"
+approved = true
+
+[[entry]]
+word = "recipient"
+pos = "n"
+approved = true
