@@ -1004,12 +1004,6 @@
   {
     "path": "docs/certification/README.md",
     "rule_id": "semicolon",
-    "sentence_text": "file in PR #19; setting via script",
-    "count": 1
-  },
-  {
-    "path": "docs/certification/README.md",
-    "rule_id": "semicolon",
     "sentence_text": "later; the platform pulls evidence from GitHub",
     "count": 1
   },
@@ -1017,18 +1011,6 @@
     "path": "docs/certification/README.md",
     "rule_id": "semicolon",
     "sentence_text": "open expert scrutiny; lever on audit price",
-    "count": 1
-  },
-  {
-    "path": "docs/certification/README.md",
-    "rule_id": "semicolon",
-    "sentence_text": "partly done; KAT export in PR3",
-    "count": 1
-  },
-  {
-    "path": "docs/certification/README.md",
-    "rule_id": "semicolon",
-    "sentence_text": "script in PR1; admin runs `apply` once",
     "count": 1
   },
   {

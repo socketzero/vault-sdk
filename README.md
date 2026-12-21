@@ -178,8 +178,8 @@ Nothing here is a FIPS, Common Criteria or third-party audit claim.
 The scope of what we say about FIPS is in [docs/fips.md](docs/fips.md).
 The scope of the post-quantum claim is in
 [docs/post-quantum.md](docs/post-quantum.md#statement). The OpenSSF
-Best Practices badge is not yet registered
-([guide](docs/certification/best-practices-badge.md)). To report a
+Best Practices badge is not yet registered. Its answers are ready
+([answers](docs/certification/best-practices-answers.md)). To report a
 vulnerability, see [SECURITY.md](SECURITY.md).
 To send a change, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
