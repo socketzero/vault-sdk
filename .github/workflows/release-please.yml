@@ -45,10 +45,9 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-  # Publishing lives here rather than in its own `on: release` workflow because
-  # release-please can cut the release with GITHUB_TOKEN (when the release app
-  # is not set up), and GitHub deliberately does not let events from that
-  # token start another workflow run. An
+  # Publishing lives here, not in an `on: release` workflow. Without the
+  # release app, release-please makes the release with GITHUB_TOKEN. GitHub
+  # starts no workflow run for events of that token. An
   # `on: release: [published]` workflow would therefore never fire — it would sit
   # green and idle forever. Chaining off this job's output is what actually runs.
   publish:

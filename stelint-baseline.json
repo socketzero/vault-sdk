@@ -140,12 +140,6 @@
   {
     "path": ".github/workflows/release-please.yml",
     "rule_id": "sentence-length",
-    "sentence_text": "Publishing lives here rather than in its own `on: release` workflow because release-please cuts the release with GITHUB_TOKEN, and GitHub deliberately does not let events from that token start another workflow run.",
-    "count": 1
-  },
-  {
-    "path": ".github/workflows/release-please.yml",
-    "rule_id": "sentence-length",
     "sentence_text": "The publish job runs devDependencies, so nothing it outputs is trusted here: name, version and the expected digest come from the release tag and the registry.",
     "count": 1
   },
