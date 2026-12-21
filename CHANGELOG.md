@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.8.1](https://github.com/socketzero/vault-sdk/compare/v0.8.0...v0.8.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **registrar:** trim trailing slashes in linear time; add CONTRIBUTING and a PR template ([#52](https://github.com/socketzero/vault-sdk/issues/52)) ([51784b9](https://github.com/socketzero/vault-sdk/commit/51784b9ac15f75c644787f2ee541b7b42759c1fe))
+
+
+### Documentation
+
+* add FIPS and post-quantum statements ([#48](https://github.com/socketzero/vault-sdk/issues/48)) ([d553547](https://github.com/socketzero/vault-sdk/commit/d55354778c4986e679b1bb3f65508caaabdd5944))
+* **certification:** bring the ladder statuses up to date (2026-12-21) ([#53](https://github.com/socketzero/vault-sdk/issues/53)) ([b4d7af5](https://github.com/socketzero/vault-sdk/commit/b4d7af5481e86b465046f2970fd9b1b48e4fac29))
+* **certification:** row 10 states the narrow FIPS claim; rows 10 and 11 done ([#50](https://github.com/socketzero/vault-sdk/issues/50)) ([4afbadc](https://github.com/socketzero/vault-sdk/commit/4afbadc114a366d50194826b57513718dccab86e))
+
 ## [0.8.0](https://github.com/socketzero/vault-sdk/compare/v0.7.0...v0.8.0) (2026-12-20)
 
 
