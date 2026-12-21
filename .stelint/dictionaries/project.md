@@ -68,3 +68,9 @@ applies to each file.
 | vulnerability | A defect that an attacker can use. |
 | workflow | A file of GitHub that runs steps when a person pushes a commit or opens a PR. |
 | trusted publishing | The npm method that lets a workflow publish a package with OIDC, without a token. |
+| OpenSSL | The cryptography library that Node.js uses for Web Crypto. |
+| Curve25519 | The elliptic curve of X25519. |
+| X448 | The function of RFC 7748 that is like X25519, on a larger curve. |
+| IV | The nonce of AES-GCM. |
+| FIPS provider | The OpenSSL module that has a FIPS 140-3 validation. |
+| CMVP | The NIST program that validates cryptographic modules. |

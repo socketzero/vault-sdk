@@ -2,6 +2,69 @@
 
 Back to the [README](../README.md).
 
+## Statement
+
+Checked on 2026-12-21. This section says what the SDK claims about
+post-quantum cryptography, and what it does not claim.
+
+**The claim.** Use only this text:
+
+> X-Wing per draft-connolly-cfrg-xwing-kem-11 with ML-KEM-768 (FIPS 203).
+> The draft is not an IETF standard.
+>
+> It is opt-in. The default envelope is X25519.
+>
+> The hybrid protects confidentiality against a future quantum computer only
+> for the envelopes that a caller seals with the hybrid.
+>
+> The SDK has no signatures. It makes no claim about post-quantum signatures.
+
+**The facts and their sources:**
+
+- ML-KEM-768 is the KEM of FIPS 203. NIST published the final text on
+  2024-08-13.
+- X-Wing combines X25519 and ML-KEM-768. The code uses draft revision 11,
+  dated 2026-09-23, which expires on 2027-03-27. It is an individual draft of
+  the Independent Submission stream. The page of the draft says that the IETF
+  does not endorse it. The format can change with a new revision.
+- The default envelope is X25519. The hybrid is opt-in, and the hybrid is
+  not yet a stored format (README, "Status").
+- The test vectors of Appendix C of draft revision 11 run in the test suite
+  of CI. The test with the `noble` library runs on each runtime. The test with
+  the native Web Crypto runs only where the runtime has it.
+- The Web Crypto name of X-Wing is `MLKEM768-X25519`. A draft report of the
+  WICG defines it. That report is not a W3C standard.
+
+```text
+FIPS 203:
+https://csrc.nist.gov/pubs/fips/203/final
+X-Wing draft, revision 11:
+https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/
+Vectors:
+https://www.ietf.org/archive/id/draft-connolly-cfrg-xwing-kem-11.txt
+Web Crypto modern algorithms:
+https://wicg.github.io/webcrypto-modern-algos/
+```
+
+**What the claim does not cover:**
+
+- An envelope that a caller seals with the default X25519 is not safe from a
+  future quantum computer. An attacker who stores it today can open it later.
+- The SDK does not sign anything. It has no post-quantum signature.
+- A key of X25519 that was in use before is not safe. Never use it as a
+  seed (see below).
+- A runtime that has no X-Wing needs a `kem` from the caller. The code of the
+  caller does the key encapsulation, and this statement does not cover it.
+
+**Do not write** "NIST-approved", "CNSA 2.0 compliant", "quantum-safe" or
+"IETF standard". Do not write the hybrid format in production before the
+catalog ADR is accepted. If CNSA 2.0 matters to a buyer, ML-KEM-768 alone
+is not enough for it. We did not verify the CNSA 2.0 parameter set against
+a primary source.
+
+On each new revision of the draft, change the vectors and this text in one
+pull request. Background: [guide](certification/pq-statement.md).
+
 A second envelope, `xwing-hkdf-aesgcm`, protects against a future quantum computer reading
 what is stored today. **The default is still X25519, and no existing call changes.** X-Wing
 ([draft-connolly-cfrg-xwing-kem](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/))
