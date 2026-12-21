@@ -3,7 +3,7 @@
 What we can prove about `@socket0/vault-sdk`, cheapest first, and how each proof is produced.
 Rung numbers are the ranks in the research report (30 items, cheapest → most powerful).
 Costs are cash, cited from that report; "quote-only" means no vendor publishes a price.
-Status is as of 2026-12-20.
+Status is as of 2026-12-21.
 
 ![The certification flow: per commit, per release, per security fix](flow.svg)
 
@@ -23,17 +23,17 @@ Rules this folder follows:
 
 | # | Rung | Proves | Cost | Automated by | Status |
 |---|---|---|---|---|---|
-| 1 | npm provenance (SLSA v1) | tarball built by this repo's workflow at a commit | $0 | `release-please.yml` | done (0.4.0–0.7.0) |
+| 1 | npm provenance (SLSA v1) | tarball built by this repo's workflow at a commit | $0 | `release-please.yml` | done (0.4.0 and later) |
 | 3 | X-Wing draft-11 vectors | hybrid combiner is X-Wing, byte-exact | $0 | `ci.yml` | done |
-| 4 | Golden envelope fixtures, tamper tests, Node/workerd interop | wire format pinned across runtimes | $0 | `ci.yml` | partly done; KAT export in PR3 |
-| 6 | Branch ruleset on `main` | no force-push or deletion, required checks | $0 | `scripts/repo-settings.sh` + `settings-drift.yml` | script in PR1; admin runs `apply` once |
-| 7 | Dependabot + CodeQL | dependency and SAST hygiene | $0 | `dependabot.yml`, `codeql.yml` | PR1 |
-| 8 | OpenSSF Scorecard | public, machine-scored repo hygiene | $0 | `scorecard.yml` | PR1 |
-| – | Crypto-path classification | which changes touch key material | $0 | `crypto-paths.yml`, `.github/crypto-paths.txt` | PR1 |
-| 12 | SBOM + signed release attestations | GitHub-side SLSA Build L2 | $0 | release evidence workflow | PR2 |
-| 14 | Wycheproof + CCTV vectors, all runtimes | platform primitives and SDK plumbing agree on edge cases | $0 | CI | PR3 |
-| 15 | fast-check property tests | composition invariants | $0 | CI | PR3 |
-| 16 | Reproducible-build check | tarball rebuildable from source | $0 | release evidence workflow | PR2 |
+| 4 | Golden envelope fixtures, tamper tests, Node/workerd interop | wire format pinned across runtimes | $0 | `ci.yml` | done: `vectors/vault-sdk-v1.json`, `vectors/vault-sdk-v2.json` |
+| 6 | Branch ruleset on `main` | no force-push or deletion, required checks | $0 | `scripts/repo-settings.sh` + `settings-drift.yml` | done: ruleset applied 2026-12-21 |
+| 7 | Dependabot + CodeQL | dependency and SAST hygiene | $0 | `dependabot.yml`, `codeql.yml` | done |
+| 8 | OpenSSF Scorecard | public, machine-scored repo hygiene | $0 | `scorecard.yml` | done: 8.1 on 2026-12-21 |
+| – | Crypto-path classification | which changes touch key material | $0 | `crypto-paths.yml`, `.github/crypto-paths.txt` | done |
+| 12 | SBOM + signed release attestations | GitHub-side SLSA Build L2 | $0 | release evidence workflow | done (0.8.0 and later) |
+| 14 | Wycheproof + CCTV vectors, all runtimes | platform primitives and SDK plumbing agree on edge cases | $0 | CI | done: `vectors/wycheproof`, `vectors/cctv` |
+| 15 | fast-check property tests | composition invariants | $0 | CI | done: `src/properties.test.ts` |
+| 16 | Reproducible-build check | tarball rebuildable from source | $0 | `verify-release.yml` | done |
 | 17 | Differential test vs second implementation | independent implementation, same bytes | $0 | CI | later PR |
 | 18 | SLSA Build L3 (reusable workflow) | build isolated from the caller | $0 | `build-and-attest.yml`, [document](slsa-build-l3.md) | from the next release, after `verify-release.yml` passes for it |
 
@@ -41,13 +41,13 @@ Rules this folder follows:
 
 | # | Rung | Proves | Cost | Guide | Status |
 |---|---|---|---|---|---|
-| 2 | SECURITY.md + private reporting | a private disclosure path exists | $0 | [repo-settings](repo-settings.md) | file in PR #19; setting via script |
+| 2 | SECURITY.md + private reporting | a private disclosure path exists | $0 | [repo-settings](repo-settings.md) | done |
 | 5 | npm 2FA-only, tokens disallowed | no token publish path | $0 | [npm-publishing-2fa](npm-publishing-2fa.md) | to do |
 | 5 | GitHub immutable releases | tags and assets cannot be rewritten | $0 | [immutable-releases](immutable-releases.md) | **blocked**: PR #25 uploads assets after publish |
 | 9 | Socket.dev OSS plan | third-party package-risk scoring | $0 | [best-practices-badge](best-practices-badge.md#socketdev-open-source-plan) | to do |
 | 10 | Honest FIPS statement | what the SDK does and does not claim about FIPS 140-3 (no validation, no approved-mode claim) | $0 | [fips-statement](fips-statement.md) | done: [docs/fips.md](../fips.md) |
 | 11 | PQ-readiness statement | precise, defensible PQ claim | $0 | [pq-statement](pq-statement.md) | done: [docs/post-quantum.md](../post-quantum.md#statement) |
-| 13 | OpenSSF Best Practices (passing + Baseline-1) | self-certified against ~67 criteria | $0 | [best-practices-badge](best-practices-badge.md) | to do |
+| 13 | OpenSSF Best Practices (passing + Baseline-1) | self-certified against ~67 criteria | $0 | [best-practices-badge](best-practices-badge.md) | answers ready in [best-practices-answers](best-practices-answers.md). The owner registers. |
 | 13a | Release GitHub App token | the release PR runs CI and CodeQL | $0 | [release-app-token](release-app-token.md) | to do |
 | 19 | Spec + threat model + review request | open expert scrutiny; lever on audit price | $0 | [spec-and-threat-model](spec-and-threat-model.md) | to do |
 | 20 | Verifpal → ProVerif model | symbolic secrecy and binding properties | $0 tools | [formal-model](formal-model.md) | to do |
