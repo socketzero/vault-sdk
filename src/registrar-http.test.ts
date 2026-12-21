@@ -66,6 +66,26 @@ describe("httpKeyGroupRegistrar", () => {
     expect(new Headers(seen[0]?.init?.headers).get("authorization")).toBe("Bearer tok");
   });
 
+  it("drops every trailing slash of the base URL, in linear time", async () => {
+    const { fetch, seen } = fakeFetch(201, { id: GROUP.id, expires_at: 99 });
+    await httpKeyGroupRegistrar({
+      baseUrl: "https://api.example/v1///",
+      accessToken: "tok",
+      fetch,
+    }).reserveKeyGroupId(TENANT);
+    expect(seen[0]?.url).toBe(`https://api.example/v1/tenants/${TENANT}/key-group-ids`);
+
+    // Many slashes, then a character: the input that makes the pattern slow.
+    const slow = fakeFetch(201, { id: GROUP.id, expires_at: 99 });
+    const started = performance.now();
+    await httpKeyGroupRegistrar({
+      baseUrl: `https://a${"/".repeat(100_000)}x`,
+      accessToken: "tok",
+      fetch: slow.fetch,
+    }).reserveKeyGroupId(TENANT);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   it("registers by POSTing the body as JSON and returns the stored group", async () => {
     const { fetch, seen } = fakeFetch(201, GROUP);
     const registrar = httpKeyGroupRegistrar({
