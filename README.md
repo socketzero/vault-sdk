@@ -137,11 +137,29 @@ An opt-in hybrid envelope (X25519 with ML-KEM-768) protects stored data from a
 future quantum computer. The default is still X25519. Details and migration
 order: [docs/post-quantum.md](docs/post-quantum.md).
 
+Statement: X-Wing per draft-connolly-cfrg-xwing-kem-11 with ML-KEM-768
+(FIPS 203). The draft is not an IETF standard. It is opt-in. The default
+envelope is X25519. The SDK has no signatures, thus no post-quantum signature
+claim.
+Sources and limits: [docs/post-quantum.md](docs/post-quantum.md#statement).
+
 **The catalog does not yet describe X-Wing or bundle version 2.** Do not write
 the hybrid format in production before the ADR
 ([socketzero/solution#72](https://github.com/socketzero/solution/issues/72)) is
 accepted. The catalog is the specification, and when the code and the catalog
 disagree the code is a defect: [docs/catalog.md](docs/catalog.md).
+
+## FIPS
+
+This SDK is not FIPS validated. It calls Web Crypto for X25519, X-Wing
+(opt-in), HKDF-SHA256 and AES-256-GCM, and has no other cryptographic code.
+
+On Node.js with an OpenSSL FIPS provider, the runtime runs these calls in that
+module. The default X25519 key agreement and the X-Wing key agreement are not
+approved algorithms. The SDK makes its AES-GCM nonces itself. Thus the SDK as
+a whole does not operate in an approved mode.
+
+Sources and limits: [docs/fips.md](docs/fips.md).
 
 ## Toolchain
 
@@ -155,7 +173,11 @@ What this package can prove about itself, and how each proof is made:
 [docs/certification](docs/certification/README.md). Supply-chain and
 code-scanning checks run as GitHub Actions: npm provenance since 0.4.0, CodeQL,
 OpenSSF Scorecard and Dependabot. The badges above link to that evidence.
-Nothing here is a FIPS, Common Criteria or third-party audit claim. The OpenSSF
+Nothing here is a FIPS, Common Criteria or third-party audit claim.
+
+The scope of what we say about FIPS is in [docs/fips.md](docs/fips.md).
+The scope of the post-quantum claim is in
+[docs/post-quantum.md](docs/post-quantum.md#statement). The OpenSSF
 Best Practices badge is not yet registered
 ([guide](docs/certification/best-practices-badge.md)). To report a
 vulnerability, see [SECURITY.md](SECURITY.md).
