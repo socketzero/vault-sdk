@@ -5,7 +5,9 @@ name: Verify release
 #   1. npm registry signatures and the npm provenance attestation
 #      (`npm audit signatures` on a fresh install),
 #   2. the GitHub artifact attestations for the tarball and its SBOMs
-#      (`gh attestation verify`, pinned to release-please.yml as the signer),
+#      (`gh attestation verify`). The signer workflow of the provenance is
+#      build-and-attest.yml (SLSA Build Level 3), from the first release that
+#      contains it. The signer workflow of the SBOMs is release-please.yml.
 #   3. reproducibility: the tag rebuilt here packs to the registry's
 #      dist.integrity, byte for byte (scripts/verify-release.mjs).
 #
@@ -187,6 +189,13 @@ jobs:
           grep -Eq "verified registry signature" audit.txt
           grep -Eq "verified attestation" audit.txt
 
+      # Each release after 0.8.0 must have SLSA Build Level 3: for that
+      # release, build-and-attest.yml must be the signer workflow of the
+      # provenance. A provenance of a different signer workflow fails the
+      # check. A release that contains build-and-attest.yml must also have
+      # Build Level 3. The other releases have Build Level 2, and
+      # release-please.yml is the signer workflow of their provenance.
+      # release-please.yml signs the SBOM attestations of each release.
       - name: GitHub artifact attestations
         id: attestations
         continue-on-error: true
@@ -194,14 +203,33 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SIGNER: ${{ github.repository }}/.github/workflows/release-please.yml
+          BUILD_SIGNER: ${{ github.repository }}/.github/workflows/build-and-attest.yml
+          RELEASE_DIR: ${{ github.workspace }}/release
+          # The last release before build-and-attest.yml.
+          LAST_L2: "0.8.0"
         run: |
           mkdir registry && cd registry
           npm pack "${PACKAGE}@${VERSION}" --json > pack.json
           tarball=$(node -p "require('./pack.json')[0].filename")
-          gh attestation verify "$tarball" -R "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER" --source-ref refs/heads/main --deny-self-hosted-runners
-          gh attestation verify "$tarball" -R "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER" --source-ref refs/heads/main --deny-self-hosted-runners \
+          common=(-R "$GITHUB_REPOSITORY" --source-ref refs/heads/main --deny-self-hosted-runners)
+          # The release must have Build Level 3 if its version is greater than LAST_L2.
+          newest=$(printf '%s\n%s\n' "$LAST_L2" "${VERSION%%-*}" | sort -V | tail -n1)
+          need_l3=false
+          if [ "${VERSION%%-*}" != "$LAST_L2" ] && [ "$newest" = "${VERSION%%-*}" ]; then need_l3=true; fi
+          if [ -f "$RELEASE_DIR/.github/workflows/build-and-attest.yml" ]; then need_l3=true; fi
+          if [ "$need_l3" = true ]; then
+            gh attestation verify "$tarball" "${common[@]}" --signer-workflow "$BUILD_SIGNER" \
+              --predicate-type https://slsa.dev/provenance/v1
+            echo "level=3" >> "$GITHUB_OUTPUT"
+          else
+            gh attestation verify "$tarball" "${common[@]}" --signer-workflow "$SIGNER" \
+              --predicate-type https://slsa.dev/provenance/v1
+            echo "::notice::v${VERSION} predates build-and-attest.yml: SLSA Build Level 2 provenance"
+            echo "level=2" >> "$GITHUB_OUTPUT"
+          fi
+          gh attestation verify "$tarball" "${common[@]}" --signer-workflow "$SIGNER" \
             --predicate-type https://cyclonedx.org/bom
-          gh attestation verify "$tarball" -R "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER" --source-ref refs/heads/main --deny-self-hosted-runners \
+          gh attestation verify "$tarball" "${common[@]}" --signer-workflow "$SIGNER" \
             --predicate-type https://spdx.dev/Document/v2.3
 
       - name: Reproducibility (rebuild the tag, compare with the registry)
@@ -220,6 +248,7 @@ jobs:
           SIGNATURES: ${{ steps.signatures.outcome }}
           ATTESTATIONS: ${{ steps.attestations.outcome }}
           REPRODUCIBLE: ${{ steps.reproducible.outcome }}
+          LEVEL: ${{ steps.attestations.outputs.level || 'not verified' }}
         run: |
           {
             echo "### Release verification: ${PACKAGE}@${VERSION}"
@@ -228,6 +257,7 @@ jobs:
             echo "| --- | --- |"
             echo "| npm registry signatures + provenance | ${SIGNATURES} |"
             echo "| GitHub attestations (provenance, CycloneDX, SPDX) | ${ATTESTATIONS} |"
+            echo "| SLSA Build Level of the provenance | ${LEVEL} |"
             echo "| Rebuild from tag is byte-identical | ${REPRODUCIBLE} |"
           } >> "$GITHUB_STEP_SUMMARY"
           for outcome in "$SIGNATURES" "$ATTESTATIONS" "$REPRODUCIBLE"; do
