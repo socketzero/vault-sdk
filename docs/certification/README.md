@@ -45,8 +45,8 @@ Rules this folder follows:
 | 5 | npm 2FA-only, tokens disallowed | no token publish path | $0 | [npm-publishing-2fa](npm-publishing-2fa.md) | to do |
 | 5 | GitHub immutable releases | tags and assets cannot be rewritten | $0 | [immutable-releases](immutable-releases.md) | **blocked**: PR #25 uploads assets after publish |
 | 9 | Socket.dev OSS plan | third-party package-risk scoring | $0 | [best-practices-badge](best-practices-badge.md#socketdev-open-source-plan) | to do |
-| 10 | Honest FIPS statement | AES-GCM and HKDF run in a validated module on Node | $0 | [fips-statement](fips-statement.md) | statement in [docs/fips.md](../fips.md) (PR open) |
-| 11 | PQ-readiness statement | precise, defensible PQ claim | $0 | [pq-statement](pq-statement.md) | statement in [docs/post-quantum.md](../post-quantum.md#statement) (PR open) |
+| 10 | Honest FIPS statement | what the SDK does and does not claim about FIPS 140-3 (no validation, no approved-mode claim) | $0 | [fips-statement](fips-statement.md) | done: [docs/fips.md](../fips.md) |
+| 11 | PQ-readiness statement | precise, defensible PQ claim | $0 | [pq-statement](pq-statement.md) | done: [docs/post-quantum.md](../post-quantum.md#statement) |
 | 13 | OpenSSF Best Practices (passing + Baseline-1) | self-certified against ~67 criteria | $0 | [best-practices-badge](best-practices-badge.md) | to do |
 | 13a | Release GitHub App token | the release PR runs CI and CodeQL | $0 | [release-app-token](release-app-token.md) | to do |
 | 19 | Spec + threat model + review request | open expert scrutiny; lever on audit price | $0 | [spec-and-threat-model](spec-and-threat-model.md) | to do |
