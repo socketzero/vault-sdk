@@ -149,7 +149,7 @@ jobs:
           name: ${{ needs.build.outputs.artifact }}
           path: ${{ runner.temp }}/dist
 
-      # The file to publish is the file that the build job attested.
+      # The file to publish is the file that the attest job attested.
       - name: Check the tarball
         env:
           TARBALL: ${{ needs.build.outputs.tarball }}
@@ -178,7 +178,7 @@ jobs:
   # version from the release tag. It gets the tarball from the registry and
   # compares it with the dist.integrity of the registry. The outputs of the
   # build job are only a second check. This job signs the SBOM attestations.
-  # The build job signs the provenance attestation.
+  # The attest job signs the provenance attestation.
   evidence:
     name: Attest and attach release evidence
     needs: [release, build, publish]

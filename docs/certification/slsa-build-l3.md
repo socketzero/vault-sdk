@@ -29,9 +29,19 @@ provenance attestation for the tarball.
 
 The certificate of the attestation gives `build-and-attest.yml` as the
 signer workflow. The caller cannot change the steps of that workflow. Thus
-the caller cannot change the provenance. GitHub gives this procedure for
+the caller cannot change the provenance. A person who can push to `main`
+can change the two workflows, and thus the provenance too.
+GitHub gives this procedure for
 SLSA 1.0 Build Level 3. The comment of `build-and-attest.yml` gives the
 link to the documentation of GitHub.
+
+## If the tag check stops a release
+
+The build job stops if the tag `v<version>` does not point at the commit of
+the run. This can occur when release-please makes a release for a previous
+commit. Then the workflow does not publish the package. To continue, run
+the workflow `Release Please` again on the commit of the tag. If that is not
+possible, publish the release manually. Write the cause in the changelog.
 
 ## The npm token
 
