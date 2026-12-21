@@ -181,6 +181,7 @@ The scope of the post-quantum claim is in
 Best Practices badge is not yet registered
 ([guide](docs/certification/best-practices-badge.md)). To report a
 vulnerability, see [SECURITY.md](SECURITY.md).
+To send a change, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Status
 

@@ -93,7 +93,7 @@ async function send(
   signal: AbortSignal | undefined,
   expected: number,
 ): Promise<unknown> {
-  const root = options.baseUrl.replace(/\/+$/, "");
+  const root = withoutTrailingSlashes(options.baseUrl);
   // Detached: `options.fetch(...)` would call it with `this === options`, and a
   // browser's or a Worker's native fetch throws "Illegal invocation" for that.
   const doFetch = options.fetch;
@@ -244,4 +244,17 @@ function apiKeySummary(value: unknown): RegisteredApiKey | undefined {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Removes the slashes at the end of a URL.
+ *
+ * A loop, not the pattern `/\/+$/`. On many slashes that do not end the
+ * string, that pattern backtracks in quadratic time (CodeQL
+ * `js/polynomial-redos`).
+ */
+function withoutTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url.charCodeAt(end - 1) === 47) end--;
+  return url.slice(0, end);
 }
